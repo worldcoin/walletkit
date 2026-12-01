@@ -57,6 +57,12 @@ impl Credential {
         self.0.issuer_schema_id
     }
 
+    /// Returns the issuer-defined version of the credential.
+    #[must_use]
+    pub const fn issuer_version(&self) -> u8 {
+        self.0.issuer_version
+    }
+
     /// Returns the credential's expiration timestamp (unix seconds).
     #[must_use]
     pub const fn expires_at(&self) -> u64 {
@@ -140,6 +146,23 @@ mod tests {
             .claim_hash(1, U256::from(2u64))
             .expect("claim 1 in bounds");
         Credential(core)
+    }
+
+    #[test]
+    fn issuer_version_returns_the_value_from_serialized_credentials() {
+        let credential = CoreCredential::new().issuer_version(1);
+        let bytes = serde_json::to_vec(&credential).unwrap();
+
+        assert_eq!(Credential::from_bytes(bytes).unwrap().issuer_version(), 1);
+    }
+
+    #[test]
+    fn issuer_version_defaults_to_zero_for_legacy_credentials() {
+        let mut json = serde_json::to_value(CoreCredential::new()).unwrap();
+        json.as_object_mut().unwrap().remove("issuer_version");
+        let bytes = serde_json::to_vec(&json).unwrap();
+
+        assert_eq!(Credential::from_bytes(bytes).unwrap().issuer_version(), 0);
     }
 
     #[test]
