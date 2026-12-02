@@ -35,8 +35,7 @@ use world_id_core::{
         EncryptedPayload, KnownAuthenticator, PairingCode, PairingUri,
         RegistrationDigest, RegistrationErrorData, RegistrationErrorReason,
         RegistrationRequest, RegistrationResult, RequestId, ResponsePublicKey,
-        TransportError, TransportKey, Vault, MAX_TRANSFER_SIZE as MAX_VAULT_SIZE,
-        REGISTER_METHOD,
+        TransportError, TransportKey, Vault, REGISTER_METHOD,
     },
     AccountAuthenticators, AuthenticatorError,
 };
@@ -51,7 +50,7 @@ use super::{
         onchain_address, requested_name, ApprovalOutcome, ApprovalResult,
         RegistrationPlan, RequestedClass,
     },
-    PLAINTEXT_VAULT_FORMAT, SESSION_TTL,
+    MAX_VAULT_SIZE, PLAINTEXT_VAULT_FORMAT, SESSION_TTL,
 };
 use crate::Authenticator;
 

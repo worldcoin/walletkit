@@ -44,8 +44,16 @@ pub use types::{
 pub use world_id_core::registration::{
     AuthenticatorName, BridgeDomain, KnownAuthenticator, PairingCode, PairingUri,
     RegistrationErrorData, RegistrationErrorReason, RegistrationRequest,
-    TransportError, MAX_NAME_LEN, MAX_TRANSFER_SIZE as MAX_VAULT_SIZE,
+    TransportError, MAX_NAME_LEN,
 };
+
+/// The largest vault, in bytes, that the approver sends: the world-id 0.25 limit, 3.5 MiB.
+///
+/// world-id 0.26 allows up to [`MAX_TRANSFER_SIZE`](world_id_core::registration::MAX_TRANSFER_SIZE),
+/// but the bridge client reads bodies of at most 5 MiB, so a larger vault could be inserted
+/// on-chain and then never delivered.
+pub const MAX_VAULT_SIZE: usize = 3_670_016;
+const _: () = assert!(MAX_VAULT_SIZE <= world_id_core::registration::MAX_TRANSFER_SIZE);
 
 /// The format of the shared vault: a `CredentialStore::export_vault_for_backup` export.
 const PLAINTEXT_VAULT_FORMAT: &str = "walletkit_plaintext_v1";
