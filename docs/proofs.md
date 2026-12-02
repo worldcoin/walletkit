@@ -61,10 +61,17 @@ the keys are compressed, so that WalletKit decompresses them only once.
 ([WIP-202](https://github.com/worldcoin/world-id-protocol/blob/main/docs/WIPs/wip-202.md)):
 it returns an `InvalidInput` error for `proof_type`. Check `proof_type()` before
 you call it. For an `EmbeddingSimilarity` request, `embedding_similarity()` returns
-the RP's `challenge_hash` and whether it requires an Authenticator Assertion Token.
-The RP signs only the hash, so call `matches_challenge` on the challenge image it
-sends before you use the image. The browser package doesn't expose these methods
-yet.
+the RP's `challenge_hash` (`None` for a request without a challenge), whether it
+asks for the live capture back (`return_live_capture`), and whether it requires an
+Authenticator Assertion Token. The RP signs only the hash, so call
+`matches_challenge` on the challenge image it sends before you use the image.
+
+`generate_embedding_similarity_proof` takes the live captures as `LiveCapture`
+records, one per input of the attested pipeline, each with the input's `role`
+(such as `live_frame`), the image and its `meta`. The first is the one compared.
+When `return_live_capture` is set, send that capture's image to the RP with the
+response: the proof commits to its hash. The browser package doesn't expose these
+methods yet.
 
 ## Issuer ownership proofs (iOS and Android)
 

@@ -530,6 +530,9 @@ pub(crate) struct EmbeddingSimilarityMatch {
     pub result: VerifiedMatchResult,
     /// The salt the request's `nonce` was derived with, which the proof needs (WIP-202 §4.4).
     pub nonce_salt: world_id_core::FieldElement,
+    /// `R(SHA-256)` of each compared entry, or `0` past the last, which the proof needs too.
+    pub compared_entry_hashes:
+        [world_id_core::FieldElement; world_id_flamingo::MAX_COMPARED],
 }
 
 async fn match_embedding_similarity<C: MatchClient>(
@@ -562,6 +565,7 @@ async fn match_embedding_similarity<C: MatchClient>(
                 return Ok(EmbeddingSimilarityMatch {
                     result,
                     nonce_salt: attempt.nonce_salt,
+                    compared_entry_hashes: attempt.compared_entry_hashes,
                 })
             }
             Err(ClientError::ReassignRequired) if !reassigned => reassigned = true,
@@ -1613,8 +1617,12 @@ mod tests {
     fn images() -> EmbeddingSimilarityImages {
         EmbeddingSimilarityImages {
             credential_image: b"credential image".to_vec(),
-            live_capture: b"live image".to_vec(),
-            challenge: b"challenge image".to_vec(),
+            live_captures: vec![world_id_core::LiveCapture {
+                role: "live_frame".to_string(),
+                data: b"live image".to_vec(),
+                meta: Vec::new(),
+            }],
+            challenge: Some(b"challenge image".to_vec()),
         }
     }
 
@@ -1694,7 +1702,7 @@ mod tests {
     #[tokio::test]
     async fn embedding_similarity_sends_nothing_the_release_cannot_run() {
         let mut other_challenge = images();
-        other_challenge.challenge = b"another image".to_vec();
+        other_challenge.challenge = Some(b"another image".to_vec());
         for (client, match_strictness, images) in [
             (FakeClient::with_release([0x44; 32], []), 2, images()),
             (FakeClient::new([]), 9, images()),

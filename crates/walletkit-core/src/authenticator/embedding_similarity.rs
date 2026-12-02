@@ -8,7 +8,7 @@ use flamingo_verifier_client::VerifiedMatchResult;
 use flamingo_verifier_sealed_types::FailureReason;
 use world_id_core::{
     primitives::billing::BillingWitness, EmbeddingSimilarityImages, FieldElement,
-    FlamingoResult,
+    FlamingoResult, LiveCapture as CoreLiveCapture,
 };
 use world_id_flamingo::FlamingoToken;
 
@@ -32,10 +32,13 @@ pub struct EmbeddingSimilarityInputs {
     pub credential_image: Vec<u8>,
     /// The PCP's Orb-signed `hashes.json`, to which the `PoH` Credential's claim 0 commits.
     pub hashes_json: Vec<u8>,
-    /// The live capture.
-    pub live_capture: Vec<u8>,
-    /// The RP's challenge image, which must hash to the request's `challenge_hash`.
-    pub challenge: Vec<u8>,
+    /// The live captures, one per input of the attested pipeline and in the order of its
+    /// `inputs`. The first is the one compared, and the one to send the RP when the request
+    /// asks for it (`EmbeddingSimilarityRequest::return_live_capture`).
+    pub live_captures: Vec<LiveCapture>,
+    /// The RP's challenge image, which must hash to the request's `challenge_hash`, or `None`
+    /// for a request without a challenge.
+    pub challenge: Option<Vec<u8>>,
 }
 
 /// Omits the images, which are biometric data.
@@ -43,6 +46,37 @@ impl std::fmt::Debug for EmbeddingSimilarityInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbeddingSimilarityInputs")
             .finish_non_exhaustive()
+    }
+}
+
+/// One live capture, the entry of one input of the attested pipeline.
+#[derive(Clone, uniffi::Record)]
+pub struct LiveCapture {
+    /// The `role` of the pipeline input it is, e.g. `live_frame`.
+    pub role: String,
+    /// The encoded image.
+    pub data: Vec<u8>,
+    /// How the pipeline reads `data`, e.g. which frame of a `LightGuard` capture it is. Empty if
+    /// the pipeline needs nothing.
+    pub meta: Vec<u8>,
+}
+
+/// Omits the image, which is biometric data.
+impl std::fmt::Debug for LiveCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveCapture")
+            .field("role", &self.role)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<LiveCapture> for CoreLiveCapture {
+    fn from(capture: LiveCapture) -> Self {
+        Self {
+            role: capture.role,
+            data: capture.data,
+            meta: capture.meta,
+        }
     }
 }
 
@@ -77,8 +111,8 @@ impl Authenticator {
     /// # Arguments
     /// * `proof_request` — the RP's Proof of Embedding Similarity request.
     /// * `matcher` — a Flamingo Verifier client with a trusted Engine Provider.
-    /// * `inputs` — the PCP's Credential image and `hashes.json`, the live capture and the
-    ///   challenge.
+    /// * `inputs` — the PCP's Credential image and `hashes.json`, the live captures and the
+    ///   challenge, if the request has one.
     /// * `match_strictness` — the Authenticator Provider's match strictness level, which the
     ///   attested release must offer.
     /// * `billing_contract` — the environment's WIP-107 Billing Contract (see
@@ -131,7 +165,7 @@ impl Authenticator {
             self.fetch_inclusion_proof_with_cache(now).await?;
         let images = EmbeddingSimilarityImages {
             credential_image: inputs.credential_image,
-            live_capture: inputs.live_capture,
+            live_captures: inputs.live_captures.into_iter().map(Into::into).collect(),
             challenge: inputs.challenge,
         };
         let (exchanged, billing) = self
@@ -173,6 +207,7 @@ impl Authenticator {
             verifier_key: verified.verifier_key,
             signing_key_attestation: verified.statement.signing_key_attestation.into(),
             nonce_salt: exchanged.nonce_salt,
+            compared_entry_hashes: exchanged.compared_entry_hashes,
         };
 
         let session_id_r_seed = self.cached_session_seed(request, now);
