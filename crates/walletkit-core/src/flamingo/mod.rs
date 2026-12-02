@@ -540,7 +540,8 @@ async fn match_embedding_similarity<C: MatchClient>(
     engine_provider: &FlamingoEngineProvider,
     exchange: &EmbeddingSimilarityExchange<'_>,
 ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
-    let request_timeout = engine_provider.embedding_similarity_timeout();
+    let request_timeout =
+        engine_provider.embedding_similarity_timeout(&exchange.images.live_captures);
     let mut reassigned = false;
 
     loop {
