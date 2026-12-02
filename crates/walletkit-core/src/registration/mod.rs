@@ -44,7 +44,7 @@ pub use types::{
 pub use world_id_core::registration::{
     AuthenticatorName, BridgeDomain, KnownAuthenticator, PairingCode, PairingUri,
     RegistrationErrorData, RegistrationErrorReason, RegistrationRequest,
-    TransportError, MAX_NAME_LEN, MAX_VAULT_SIZE,
+    TransportError, MAX_NAME_LEN, MAX_TRANSFER_SIZE as MAX_VAULT_SIZE,
 };
 
 /// The format of the shared vault: a `CredentialStore::export_vault_for_backup` export.

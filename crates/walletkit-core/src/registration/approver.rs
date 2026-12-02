@@ -35,7 +35,8 @@ use world_id_core::{
         EncryptedPayload, KnownAuthenticator, PairingCode, PairingUri,
         RegistrationDigest, RegistrationErrorData, RegistrationErrorReason,
         RegistrationRequest, RegistrationResult, RequestId, ResponsePublicKey,
-        TransportError, TransportKey, Vault, MAX_VAULT_SIZE, REGISTER_METHOD,
+        TransportError, TransportKey, Vault, MAX_TRANSFER_SIZE as MAX_VAULT_SIZE,
+        REGISTER_METHOD,
     },
     AccountAuthenticators, AuthenticatorError,
 };
@@ -486,6 +487,7 @@ impl CheckedRegistration {
                 format: PLAINTEXT_VAULT_FORMAT.to_string(),
                 data,
             }),
+            attachments: Vec::new(),
         };
 
         let registered = self.register(approver, &channel, &result).await;
@@ -825,11 +827,10 @@ fn parse_request(
     let invalid_params = |problem: &dyn Display| {
         invalid(RegistrationErrorReason::InvalidParams, problem)
     };
-    let params = envelope
-        .params
-        .as_ref()
-        .ok_or_else(|| invalid_params(&"missing params"))?;
-    let request = RegistrationRequest::from_params(params)
+    if envelope.params.is_none() {
+        return Err(invalid_params(&"missing params"));
+    }
+    let request = RegistrationRequest::decode(plaintext)
         .map_err(|error| invalid_params(&error))?;
     let digest = request
         .digest(request_id)
@@ -1106,6 +1107,8 @@ mod tests {
             None,
             response_key.public_key(),
             None,
+            None,
+            None,
             &request_id,
         )
         .unwrap();
@@ -1290,6 +1293,8 @@ mod tests {
                 addr,
                 ResponseSecretKey::generate().unwrap().public_key(),
                 None,
+                None,
+                None,
                 &request_id,
             )
             .unwrap()
@@ -1449,6 +1454,8 @@ mod tests {
             None,
             response_pk,
             None,
+            None,
+            None,
             &request_id,
         )
         .unwrap();
@@ -1497,6 +1504,8 @@ mod tests {
             other.offchain_signer_private_key().expose_secret(),
             None,
             ResponseSecretKey::generate().unwrap().public_key(),
+            None,
+            None,
             None,
             &request_id,
         )
