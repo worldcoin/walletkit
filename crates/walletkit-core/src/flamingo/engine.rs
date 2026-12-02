@@ -1,32 +1,15 @@
-//! Engine Provider trust and Engine selection (WIP-201 §3.5.2, §3.5.3 and §3.5.4).
+//! Engine Provider trust and pipeline selection (WIP-201 §4.4.3 and §4.7).
 
 use std::time::Duration;
 
+use world_id_core::{
+    EmbeddingSimilarityImages, ROLE_LIVE_CAPTURE, ROLE_LIVE_CAPTURE_EVIDENCE,
+};
 use world_id_flamingo::{
     release_manifest::Pipeline, EngineProviderMetadata, ReleaseManifest,
 };
 
 use super::FlamingoError;
-
-/// The largest response slot count `WalletKit` accepts before sending biometrics.
-///
-/// A response reveals at most `log2(count)` bits about the Engine's run time; WIP-201 §3.5.4
-/// recommends Authenticators accept at most 8 slots.
-pub const MAX_RESPONSE_SLOTS: usize = 8;
-
-/// One Engine configuration a Relying Party accepts.
-///
-/// The RP offers these tuples in order of preference. `WalletKit` runs the first one whose release
-/// manifest the trusted Engine Provider signed and the assigned enclave attests.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FlamingoEngineConfiguration {
-    /// `SHA-256` of the release manifest's JWS Payload, 32 bytes.
-    pub release_hash: Vec<u8>,
-    /// Pipeline identifier defined by the release manifest, nonzero.
-    pub pipeline_id: u16,
-    /// Matching strictness level defined by the release manifest.
-    pub match_strictness: u8,
-}
 
 /// The release manifests of one Engine Provider that `WalletKit` trusts.
 ///
@@ -82,42 +65,18 @@ impl FlamingoEngineProvider {
 }
 
 impl FlamingoEngineProvider {
-    /// Bounds an exchange using the latest response slot among trusted, eligible offers.
-    pub(super) fn request_timeout(
-        &self,
-        offer: &[EngineConfiguration],
-        pipeline_inputs: usize,
-    ) -> Duration {
-        let latest_slot = offer
-            .iter()
-            .filter_map(|configuration| {
-                self.eligible_pipeline(configuration, pipeline_inputs)
-                    .and_then(|pipeline| pipeline.response_slots.last())
-            })
-            .max()
-            .unwrap_or_default();
-        exchange_timeout(latest_slot)
-    }
-
     /// Bounds a Proof of Embedding Similarity exchange (WIP-202) using the latest response slot
-    /// among the trusted pipelines that take `captures`: one input per capture, with matching
-    /// roles in order, as the request builder chooses its pipeline.
+    /// among the trusted pipelines that [`embedding_similarity_pipelines`] would choose from.
     pub(super) fn embedding_similarity_timeout(
         &self,
-        captures: &[world_id_core::LiveCapture],
+        strictness: u8,
+        images: &EmbeddingSimilarityImages,
     ) -> Duration {
         let latest_slot = self
             .manifests
             .iter()
-            .flat_map(|manifest| &manifest.payload().pipelines)
-            .filter(|pipeline| {
-                pipeline.inputs.len() == captures.len()
-                    && pipeline
-                        .inputs
-                        .iter()
-                        .zip(captures)
-                        .all(|(input, capture)| input.role == capture.role)
-                    && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
+            .flat_map(|manifest| {
+                embedding_similarity_pipelines(manifest, strictness, images)
             })
             .filter_map(|pipeline| pipeline.response_slots.last())
             .max()
@@ -134,47 +93,39 @@ impl FlamingoEngineProvider {
             .iter()
             .find(|manifest| manifest.release_hash() == release_hash)
     }
+}
 
-    /// Chooses the first offered configuration of `attested_release` this provider signed.
-    ///
-    /// A configuration qualifies when it names `attested_release`, a verified release manifest has
-    /// that `release_hash`, and the manifest defines its `pipeline_id` and `match_strictness`. The
-    /// pipeline must take `pipeline_inputs` inputs and have at most [`MAX_RESPONSE_SLOTS`] response
-    /// slots.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FlamingoError::NoSupportedEngine`] if no offered configuration qualifies.
-    pub(super) fn select(
-        &self,
-        offer: &[EngineConfiguration],
-        pipeline_inputs: usize,
-        attested_release: [u8; 32],
-    ) -> Result<EngineConfiguration, FlamingoError> {
-        offer
+/// The WIP-202 pipelines of `release` that offer `strictness`, have at most 8 response slots
+/// (WIP-201 §4.7) and take `images`: their `live_capture` input has the label of
+/// `images.live_capture`, and their `live_capture_evidence` inputs the labels of
+/// `images.evidence`, in any order.
+pub(super) fn embedding_similarity_pipelines<'a>(
+    release: &'a ReleaseManifest,
+    strictness: u8,
+    images: &'a EmbeddingSimilarityImages,
+) -> impl Iterator<Item = &'a Pipeline> {
+    world_id_core::flamingo_pipelines(release, strictness)
+        .filter(move |pipeline| takes_captures(pipeline, images))
+}
+
+fn takes_captures(pipeline: &Pipeline, images: &EmbeddingSimilarityImages) -> bool {
+    let labels = |role: &'static str| {
+        pipeline
+            .inputs
             .iter()
-            .find(|configuration| {
-                configuration.release_hash == attested_release
-                    && self
-                        .eligible_pipeline(configuration, pipeline_inputs)
-                        .is_some()
-            })
-            .copied()
-            .ok_or(FlamingoError::NoSupportedEngine)
-    }
-
-    fn eligible_pipeline(
-        &self,
-        configuration: &EngineConfiguration,
-        pipeline_inputs: usize,
-    ) -> Option<&Pipeline> {
-        let manifest = self.trusted_release(configuration.release_hash)?;
-        let pipeline = manifest.pipeline(configuration.pipeline_id)?;
-        (manifest.has_match_strictness(configuration.match_strictness)
-            && pipeline.inputs.len() == pipeline_inputs
-            && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS)
-            .then_some(pipeline)
-    }
+            .filter(move |input| input.role == role)
+            .map(|input| input.label.as_str())
+    };
+    let mut evidence: Vec<_> = labels(ROLE_LIVE_CAPTURE_EVIDENCE).collect();
+    let mut supplied: Vec<_> = images
+        .evidence
+        .iter()
+        .map(|input| input.label.as_str())
+        .collect();
+    evidence.sort_unstable();
+    supplied.sort_unstable();
+    labels(ROLE_LIVE_CAPTURE).eq([images.live_capture.label.as_str()])
+        && evidence == supplied
 }
 
 /// Bounds an exchange whose latest response slot is `latest_slot` milliseconds. The client fixes
@@ -184,60 +135,37 @@ fn exchange_timeout(latest_slot: u64) -> Duration {
     Duration::from_millis(latest_slot.saturating_add(10_000).max(60_000))
 }
 
-/// A parsed [`FlamingoEngineConfiguration`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EngineConfiguration {
-    pub release_hash: [u8; 32],
-    pub pipeline_id: u16,
-    pub match_strictness: u8,
-}
-
-impl TryFrom<&FlamingoEngineConfiguration> for EngineConfiguration {
-    type Error = FlamingoError;
-
-    fn try_from(value: &FlamingoEngineConfiguration) -> Result<Self, Self::Error> {
-        let release_hash = <[u8; 32]>::try_from(value.release_hash.as_slice())
-            .map_err(|_| {
-                FlamingoError::invalid_shape("release_hash", "must be 32 bytes")
-            })?;
-        if value.pipeline_id == 0 {
-            return Err(FlamingoError::invalid_shape(
-                "pipeline_id",
-                "must be nonzero",
-            ));
-        }
-        Ok(Self {
-            release_hash,
-            pipeline_id: value.pipeline_id,
-            match_strictness: value.match_strictness,
-        })
-    }
-}
-
-impl From<EngineConfiguration> for FlamingoEngineConfiguration {
-    fn from(value: EngineConfiguration) -> Self {
-        Self {
-            release_hash: value.release_hash.to_vec(),
-            pipeline_id: value.pipeline_id,
-            match_strictness: value.match_strictness,
-        }
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
+    use std::time::Duration;
+
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
     use serde_json::json;
     use sha2::{Digest as _, Sha256};
+    use world_id_core::{EmbeddingSimilarityImages, LabeledInput};
+    use world_id_proof::embedding_similarity_proof::PIPELINE_TYPE;
 
     use super::{
-        EngineConfiguration, FlamingoEngineProvider, FlamingoError, MAX_RESPONSE_SLOTS,
+        embedding_similarity_pipelines, FlamingoEngineProvider, FlamingoError,
     };
 
     pub const ISS: &str = "https://engines.example.com";
     pub const ENGINE_HASH: [u8; 48] = [0x11; 48];
     const OTHER_ENGINE_HASH: [u8; 48] = [0x22; 48];
+
+    /// The live inputs of a single-frame pipeline.
+    pub const LIVE_FRAME: &[(&str, &str)] = &[("live_capture", "live_frame")];
+    /// The live inputs of a `LightGuard` pipeline that matches the illuminated frame.
+    pub const ILLUMINATED: &[(&str, &str)] = &[
+        ("live_capture", "illuminated_frame"),
+        ("live_capture_evidence", "unilluminated_frame"),
+    ];
+    /// The live inputs of a `LightGuard` pipeline that matches the unilluminated frame.
+    const UNILLUMINATED: &[(&str, &str)] = &[
+        ("live_capture", "unilluminated_frame"),
+        ("live_capture_evidence", "illuminated_frame"),
+    ];
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[7; 32].into()).unwrap()
@@ -257,8 +185,28 @@ pub(super) mod tests {
         })
     }
 
-    /// A manifest of [`ISS`] for `engine_hash` with pipeline 1, which takes one input, and
-    /// strictness levels 1 and 2, signed as `kid`, and its `release_hash`.
+    /// A WIP-202 pipeline offering strictness levels 1 and 2, whose `live` inputs sit between the
+    /// thumbnail and the challenge.
+    pub fn pipeline(
+        pipeline_id: u16,
+        live: &[(&str, &str)],
+        response_slots: &[u64],
+    ) -> serde_json::Value {
+        let input = |role: &str, label: &str| json!({ "role": role, "label": label, "media_types": ["image/jpeg"] });
+        let mut inputs = vec![input("credential_thumbnail", "thumbnail")];
+        inputs.extend(live.iter().map(|(role, label)| input(role, label)));
+        inputs.push(input("challenge", "challenge"));
+        json!({
+            "pipeline_id": pipeline_id,
+            "type": PIPELINE_TYPE,
+            "strictness_levels": [1, 2],
+            "inputs": inputs,
+            "response_slots": response_slots,
+        })
+    }
+
+    /// A manifest of [`ISS`] for `engine_hash` with single-frame pipeline 1, signed as `kid`, and
+    /// its `release_hash`.
     pub fn manifest(
         engine_hash: [u8; 48],
         slots: usize,
@@ -274,17 +222,16 @@ pub(super) mod tests {
         kid: &str,
         last_slot: u64,
     ) -> (String, [u8; 32]) {
+        let response_slots: Vec<u64> = (1..=slots)
+            .map(|slot| {
+                last_slot * u64::try_from(slot).unwrap() / u64::try_from(slots).unwrap()
+            })
+            .collect();
         manifest_with_pipelines(
             iss,
             engine_hash,
             kid,
-            &json!([{
-                "pipeline_id": 1,
-                "inputs": [{ "role": "live_frame", "media_types": ["image/jpeg"] }],
-                "response_slots": (1..=slots)
-                    .map(|slot| last_slot * u64::try_from(slot).unwrap() / u64::try_from(slots).unwrap())
-                    .collect::<Vec<_>>(),
-            }]),
+            &json!([pipeline(1, LIVE_FRAME, &response_slots)]),
         )
     }
 
@@ -300,8 +247,8 @@ pub(super) mod tests {
             "iss": iss,
             "engine_hash": hex::encode(engine_hash),
             "version": 1,
-            "match_strictness_levels": [1, 2],
             "pipelines": pipelines,
+            "errors": {},
         })
         .to_string();
         let signing_input = format!(
@@ -330,15 +277,10 @@ pub(super) mod tests {
     /// A provider with one verified manifest for [`ENGINE_HASH`], and its `release_hash`.
     pub fn provider() -> (FlamingoEngineProvider, [u8; 32]) {
         let (manifest, release_hash) = manifest(ENGINE_HASH, 4, "release-1");
-        let provider = FlamingoEngineProvider::from_metadata(
-            ISS,
-            &metadata(&[&manifest], &[jwk("release-1", "active")]),
-        )
-        .unwrap();
-        (provider, release_hash)
+        (provider_of(&[&manifest]), release_hash)
     }
 
-    fn provider_of(manifests: &[&str]) -> FlamingoEngineProvider {
+    pub fn provider_of(manifests: &[&str]) -> FlamingoEngineProvider {
         FlamingoEngineProvider::from_metadata(
             ISS,
             &metadata(manifests, &[jwk("release-1", "active")]),
@@ -346,34 +288,66 @@ pub(super) mod tests {
         .unwrap()
     }
 
-    const fn configuration(
-        release_hash: [u8; 32],
-        match_strictness: u8,
-    ) -> EngineConfiguration {
-        EngineConfiguration {
-            release_hash,
-            pipeline_id: 1,
-            match_strictness,
+    /// Images whose live capture has the label `live` and whose evidence has the labels
+    /// `evidence`.
+    pub fn images(live: &str, evidence: &[&str]) -> EmbeddingSimilarityImages {
+        let input = |label: &str| LabeledInput {
+            label: label.to_string(),
+            data: format!("{label} image").into_bytes(),
+        };
+        EmbeddingSimilarityImages {
+            credential_image: b"credential image".to_vec(),
+            live_capture: input(live),
+            challenge: Some(b"challenge image".to_vec()),
+            evidence: evidence.iter().map(|label| input(label)).collect(),
         }
     }
 
     #[test]
-    fn selects_the_first_offered_configuration_of_the_attested_release() {
-        let (manifest_a, release_a) = manifest(ENGINE_HASH, 4, "release-1");
-        let (manifest_b, release_b) = manifest(OTHER_ENGINE_HASH, 4, "release-1");
-        let provider = provider_of(&[&manifest_a, &manifest_b]);
-        let offer = [
-            configuration(release_a, 1),
-            configuration(release_b, 1),
-            configuration(release_a, 2),
-        ];
+    fn chooses_pipelines_offering_the_strictness_and_taking_the_labels() {
+        let slots = [200, 400, 800];
+        let mut strict = pipeline(4, LIVE_FRAME, &slots);
+        strict["strictness_levels"] = json!([3]);
+        let (manifest, release_hash) = manifest_with_pipelines(
+            ISS,
+            ENGINE_HASH,
+            "release-1",
+            &json!([
+                pipeline(1, LIVE_FRAME, &slots),
+                pipeline(2, ILLUMINATED, &slots),
+                pipeline(3, UNILLUMINATED, &slots),
+                strict,
+            ]),
+        );
+        let provider = provider_of(&[&manifest]);
+        let release = provider.trusted_release(release_hash).unwrap();
+        let chosen = |strictness, images: &EmbeddingSimilarityImages| {
+            embedding_similarity_pipelines(release, strictness, images)
+                .map(|pipeline| pipeline.pipeline_id)
+                .collect::<Vec<_>>()
+        };
 
-        assert_eq!(provider.select(&offer, 1, release_a).unwrap(), offer[0]);
-        assert_eq!(provider.select(&offer, 1, release_b).unwrap(), offer[1]);
-        assert!(matches!(
-            provider.select(&offer, 1, [0x33; 32]),
-            Err(FlamingoError::NoSupportedEngine)
-        ));
+        assert_eq!(chosen(2, &images("live_frame", &[])), [1]);
+        assert_eq!(chosen(3, &images("live_frame", &[])), [4]);
+        assert_eq!(
+            chosen(2, &images("illuminated_frame", &["unilluminated_frame"])),
+            [2]
+        );
+        assert_eq!(
+            chosen(1, &images("unilluminated_frame", &["illuminated_frame"])),
+            [3]
+        );
+        for images in [
+            images("illuminated_frame", &[]),
+            images("live_frame", &["unilluminated_frame"]),
+            images(
+                "illuminated_frame",
+                &["unilluminated_frame", "unilluminated_frame"],
+            ),
+            images("thumbnail", &[]),
+        ] {
+            assert!(chosen(2, &images).is_empty(), "{images:?}");
+        }
     }
 
     #[test]
@@ -382,117 +356,55 @@ pub(super) mod tests {
         let (b, release_b) = manifest(ENGINE_HASH, 2, "release-1");
         let provider = provider_of(&[&a, &b]);
         assert_ne!(release_a, release_b);
-        let offer = [configuration(release_a, 1), configuration(release_b, 2)];
-        assert_eq!(provider.select(&offer, 1, release_b).unwrap(), offer[1]);
-        assert!(provider.select(&offer[..1], 1, release_b).is_err());
-    }
-
-    #[test]
-    fn deadline_covers_trusted_offered_slots_and_transport() {
-        let (a, release_a) = manifest(ENGINE_HASH, 4, "release-1");
-        let (b, release_b) =
-            manifest_with_last_slot(ISS, ENGINE_HASH, 4, "release-1", 120_000);
-        let (c, release_c) =
-            manifest_with_last_slot(ISS, ENGINE_HASH, 9, "release-1", 240_000);
-        let provider = provider_of(&[&a, &b, &c]);
-        assert_eq!(
-            provider.request_timeout(&[configuration(release_a, 1)], 1),
-            std::time::Duration::from_secs(60)
-        );
-        assert_eq!(
-            provider.request_timeout(
-                &[configuration(release_a, 1), configuration(release_b, 1)],
-                1
-            ),
-            std::time::Duration::from_secs(130)
-        );
-        for (invalid, pipeline_inputs) in [
-            (configuration(release_c, 1), 1),
-            (configuration(release_b, 3), 1),
-            (configuration([0xff; 32], 1), 1),
-            (configuration(release_b, 1), 2),
-        ] {
+        for release_hash in [release_a, release_b] {
             assert_eq!(
-                provider.request_timeout(&[invalid], pipeline_inputs),
-                std::time::Duration::from_secs(60)
+                provider
+                    .trusted_release(release_hash)
+                    .unwrap()
+                    .release_hash(),
+                release_hash
             );
         }
+        assert!(provider.trusted_release([0x33; 32]).is_none());
     }
 
     #[test]
-    fn embedding_similarity_deadline_covers_pipelines_taking_the_captures() {
-        let capture = |role: &str| world_id_core::LiveCapture {
-            role: role.to_string(),
-            data: Vec::new(),
-            meta: Vec::new(),
-        };
-        let (single, _) = manifest(ENGINE_HASH, 4, "release-1");
+    fn deadline_covers_trusted_pipelines_taking_the_captures_and_transport() {
+        let (short, _) = manifest(ENGINE_HASH, 4, "release-1");
+        let (long, _) =
+            manifest_with_last_slot(ISS, ENGINE_HASH, 4, "release-1", 120_000);
+        let (too_many_slots, _) =
+            manifest_with_last_slot(ISS, ENGINE_HASH, 9, "release-1", 240_000);
         let (pair, _) = manifest_with_pipelines(
             ISS,
             OTHER_ENGINE_HASH,
             "release-1",
-            &json!([{
-                "pipeline_id": 1,
-                "inputs": [
-                    { "role": "live_frame", "media_types": ["image/jpeg"] },
-                    { "role": "depth", "media_types": ["application/octet-stream"] },
-                ],
-                "response_slots": [60_000, 120_000],
-            }]),
+            &json!([pipeline(1, ILLUMINATED, &[60_000, 180_000])]),
         );
-        let provider = provider_of(&[&single, &pair]);
+        let frame = images("live_frame", &[]);
+        let lightguard = images("illuminated_frame", &["unilluminated_frame"]);
 
         assert_eq!(
-            provider.embedding_similarity_timeout(&[
-                capture("live_frame"),
-                capture("depth")
-            ]),
-            std::time::Duration::from_secs(130)
+            provider_of(&[&short]).embedding_similarity_timeout(2, &frame),
+            Duration::from_secs(60)
         );
-        for captures in [
-            vec![capture("live_frame")],
-            vec![capture("depth"), capture("live_frame")],
-            vec![capture("live_frame"), capture("depth"), capture("depth")],
+        let provider = provider_of(&[&short, &long, &too_many_slots, &pair]);
+        assert_eq!(
+            provider.embedding_similarity_timeout(2, &frame),
+            Duration::from_secs(130)
+        );
+        assert_eq!(
+            provider.embedding_similarity_timeout(2, &lightguard),
+            Duration::from_secs(190)
+        );
+        for (strictness, images) in [
+            (3, frame),
+            (2, images("unilluminated_frame", &["illuminated_frame"])),
         ] {
             assert_eq!(
-                provider.embedding_similarity_timeout(&captures),
-                std::time::Duration::from_secs(60)
+                provider.embedding_similarity_timeout(strictness, &images),
+                Duration::from_secs(60)
             );
-        }
-    }
-
-    #[test]
-    fn skips_configurations_the_manifest_does_not_define() {
-        let (provider, release_hash) = provider();
-        for (offered, pipeline_inputs) in [
-            (configuration([0x33; 32], 1), 1),
-            (configuration(release_hash, 3), 1),
-            (
-                EngineConfiguration {
-                    pipeline_id: 2,
-                    ..configuration(release_hash, 1)
-                },
-                1,
-            ),
-            (configuration(release_hash, 1), 2),
-        ] {
-            assert!(matches!(
-                provider.select(&[offered], pipeline_inputs, release_hash),
-                Err(FlamingoError::NoSupportedEngine)
-            ));
-        }
-    }
-
-    #[test]
-    fn refuses_a_pipeline_with_more_response_slots_than_accepted() {
-        for (slots, accepted) in
-            [(MAX_RESPONSE_SLOTS, true), (MAX_RESPONSE_SLOTS + 1, false)]
-        {
-            let (manifest, release_hash) = manifest(ENGINE_HASH, slots, "release-1");
-            let provider = provider_of(&[&manifest]);
-            let selected =
-                provider.select(&[configuration(release_hash, 1)], 1, release_hash);
-            assert_eq!(selected.is_ok(), accepted, "{slots} slots");
         }
     }
 
@@ -525,19 +437,14 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(provider.iss(), ISS);
 
-        assert!(provider
-            .select(&[configuration(release_active, 1)], 1, release_active)
-            .is_ok());
+        assert!(provider.trusted_release(release_active).is_some());
         for release_hash in [
             release_removed,
             release_retired_key,
             release_revoked_key,
             release_other_issuer,
         ] {
-            assert!(matches!(
-                provider.select(&[configuration(release_hash, 1)], 1, release_hash),
-                Err(FlamingoError::NoSupportedEngine)
-            ));
+            assert!(provider.trusted_release(release_hash).is_none());
         }
     }
 

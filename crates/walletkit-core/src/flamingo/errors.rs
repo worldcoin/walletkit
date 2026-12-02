@@ -102,9 +102,10 @@ pub enum FlamingoError {
     /// The verifier or Engine Provider configuration was not valid.
     #[error("invalid Flamingo verifier configuration: {0}")]
     Configuration(String),
-    /// No offered Engine configuration is signed by the trusted Engine Provider, within the
-    /// accepted response slot count, and loaded on the assigned Verifier. Nothing was sent.
-    #[error("no offered Flamingo Engine configuration is available")]
+    /// The assigned Verifier's release is not signed by the trusted Engine Provider, or has no
+    /// WIP-202 pipeline that offers the request's strictness, has at most 8 response slots and
+    /// takes the supplied captures. Nothing was sent.
+    #[error("no trusted Flamingo pipeline is available")]
     NoSupportedEngine,
     /// Preparing the integrity token or signing the request failed.
     #[error("Flamingo request integrity failed: {0}")]

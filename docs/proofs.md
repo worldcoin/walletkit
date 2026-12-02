@@ -66,10 +66,15 @@ asks for the live capture back (`return_live_capture`), and whether it requires 
 Authenticator Assertion Token. The RP signs only the hash, so call
 `matches_challenge` on the challenge image it sends before you use the image.
 
-`generate_embedding_similarity_proof` takes the live captures as `LiveCapture`
-records, one per input of the attested pipeline, each with the input's `role`
-(such as `live_frame`), the image and its `meta`. The first is the one compared.
-When `return_live_capture` is set, send that capture's image to the RP with the
+`generate_embedding_similarity_proof` takes the compared capture as
+`live_capture` and any further frames as `evidence`, each a `LabeledInput` with
+the label of the pipeline input it fills and the image. Use `live_frame` for a
+single frame. For a LightGuard capture, label the compared frame
+`illuminated_frame` or `unilluminated_frame` and pass the other frame as
+evidence. WalletKit runs the first pipeline of the attested release that takes
+those labels at the strictness the RP's request sets, and returns a
+`NoSupportedEngine` error, without sending anything, if there is none. When
+`return_live_capture` is set, send the `live_capture` image to the RP with the
 response: the proof commits to its hash. The browser package doesn't expose these
 methods yet.
 

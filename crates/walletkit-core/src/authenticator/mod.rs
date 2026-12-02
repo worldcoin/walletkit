@@ -37,7 +37,7 @@ mod with_storage;
 pub use billing::{BilledRps, BilledRpsSource, BILLED_RPS_MAX_AGE_SECS};
 #[cfg(not(target_arch = "wasm32"))]
 pub use embedding_similarity::{
-    EmbeddingSimilarityInputs, EmbeddingSimilarityOutcome, LiveCapture,
+    EmbeddingSimilarityInputs, EmbeddingSimilarityOutcome, LabeledInput,
 };
 
 /// The Authenticator is the main component with which users interact with the World ID Protocol.

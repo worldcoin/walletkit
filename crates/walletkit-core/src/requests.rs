@@ -124,7 +124,7 @@ pub struct EmbeddingSimilarityRequest {
     /// without a challenge; see [`ProofRequest::matches_challenge`].
     pub challenge_hash: Option<Arc<FieldElement>>,
     /// Whether the RP asks for the compared live capture next to the proof, which the proof then
-    /// commits to. Send it the first of `EmbeddingSimilarityInputs::live_captures`.
+    /// commits to. Send it `EmbeddingSimilarityInputs::live_capture`.
     pub return_live_capture: bool,
     /// Whether the RP requires the proof to come with a verified Authenticator Assertion Token.
     pub aat_required: bool,
@@ -247,6 +247,7 @@ pub(crate) mod tests {
             challenge_hash: Some(FieldElement::from_digest(
                 &Sha256::digest(challenge).into(),
             )),
+            strictness: 2,
             return_live_capture: false,
             aat,
         };
