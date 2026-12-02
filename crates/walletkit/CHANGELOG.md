@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0](https://github.com/worldcoin/walletkit/compare/v0.32.3...v0.33.0) - 2026-12-02
+
+### Added
+
+- *(core)* [**breaking**] bump World ID to 0.27.0 and Flamingo to 0.12.0 ([#713](https://github.com/worldcoin/walletkit/pull/713))
+- *(core)* [**breaking**] bump World ID to 0.26.0 and follow its WIP-202 changes ([#706](https://github.com/worldcoin/walletkit/pull/706))
+- *(mobile)* expose credential issuer version ([#704](https://github.com/worldcoin/walletkit/pull/704))
+- *(storage)* export the vault for selected issuer schemas ([#697](https://github.com/worldcoin/walletkit/pull/697))
+
 ## [0.32.3](https://github.com/worldcoin/walletkit/compare/v0.32.2...v0.32.3) - 2026-11-26
 
 ### Added
