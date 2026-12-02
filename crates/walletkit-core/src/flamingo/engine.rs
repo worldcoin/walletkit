@@ -100,14 +100,23 @@ impl FlamingoEngineProvider {
     }
 
     /// Bounds a Proof of Embedding Similarity exchange (WIP-202) using the latest response slot
-    /// among the trusted pipelines whose only input is a live frame.
-    pub(super) fn embedding_similarity_timeout(&self) -> Duration {
+    /// among the trusted pipelines that take `captures`: one input per capture, with matching
+    /// roles in order, as the request builder chooses its pipeline.
+    pub(super) fn embedding_similarity_timeout(
+        &self,
+        captures: &[world_id_core::LiveCapture],
+    ) -> Duration {
         let latest_slot = self
             .manifests
             .iter()
             .flat_map(|manifest| &manifest.payload().pipelines)
             .filter(|pipeline| {
-                matches!(pipeline.inputs.as_slice(), [input] if input.role == "live_frame")
+                pipeline.inputs.len() == captures.len()
+                    && pipeline
+                        .inputs
+                        .iter()
+                        .zip(captures)
+                        .all(|(input, capture)| input.role == capture.role)
                     && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
             })
             .filter_map(|pipeline| pipeline.response_slots.last())
@@ -265,6 +274,26 @@ pub(super) mod tests {
         kid: &str,
         last_slot: u64,
     ) -> (String, [u8; 32]) {
+        manifest_with_pipelines(
+            iss,
+            engine_hash,
+            kid,
+            &json!([{
+                "pipeline_id": 1,
+                "inputs": [{ "role": "live_frame", "media_types": ["image/jpeg"] }],
+                "response_slots": (1..=slots)
+                    .map(|slot| last_slot * u64::try_from(slot).unwrap() / u64::try_from(slots).unwrap())
+                    .collect::<Vec<_>>(),
+            }]),
+        )
+    }
+
+    pub fn manifest_with_pipelines(
+        iss: &str,
+        engine_hash: [u8; 48],
+        kid: &str,
+        pipelines: &serde_json::Value,
+    ) -> (String, [u8; 32]) {
         let header =
             json!({ "alg": "ES256", "kid": kid, "typ": "world-id-engine-manifest" });
         let payload = json!({
@@ -272,13 +301,7 @@ pub(super) mod tests {
             "engine_hash": hex::encode(engine_hash),
             "version": 1,
             "match_strictness_levels": [1, 2],
-            "pipelines": [{
-                "pipeline_id": 1,
-                "inputs": [{ "role": "live_frame", "media_types": ["image/jpeg"] }],
-                "response_slots": (1..=slots)
-                    .map(|slot| last_slot * u64::try_from(slot).unwrap() / u64::try_from(slots).unwrap())
-                    .collect::<Vec<_>>(),
-            }],
+            "pipelines": pipelines,
         })
         .to_string();
         let signing_input = format!(
@@ -391,6 +414,48 @@ pub(super) mod tests {
         ] {
             assert_eq!(
                 provider.request_timeout(&[invalid], pipeline_inputs),
+                std::time::Duration::from_secs(60)
+            );
+        }
+    }
+
+    #[test]
+    fn embedding_similarity_deadline_covers_pipelines_taking_the_captures() {
+        let capture = |role: &str| world_id_core::LiveCapture {
+            role: role.to_string(),
+            data: Vec::new(),
+            meta: Vec::new(),
+        };
+        let (single, _) = manifest(ENGINE_HASH, 4, "release-1");
+        let (pair, _) = manifest_with_pipelines(
+            ISS,
+            OTHER_ENGINE_HASH,
+            "release-1",
+            &json!([{
+                "pipeline_id": 1,
+                "inputs": [
+                    { "role": "live_frame", "media_types": ["image/jpeg"] },
+                    { "role": "depth", "media_types": ["application/octet-stream"] },
+                ],
+                "response_slots": [60_000, 120_000],
+            }]),
+        );
+        let provider = provider_of(&[&single, &pair]);
+
+        assert_eq!(
+            provider.embedding_similarity_timeout(&[
+                capture("live_frame"),
+                capture("depth")
+            ]),
+            std::time::Duration::from_secs(130)
+        );
+        for captures in [
+            vec![capture("live_frame")],
+            vec![capture("depth"), capture("live_frame")],
+            vec![capture("live_frame"), capture("depth"), capture("depth")],
+        ] {
+            assert_eq!(
+                provider.embedding_similarity_timeout(&captures),
                 std::time::Duration::from_secs(60)
             );
         }
