@@ -2,11 +2,10 @@
 //!
 //! This module deliberately knows nothing about Orb PCP storage. Its caller supplies the Engine
 //! entries, such as the Credential image obtained through the platform's Oxide/OrbKit adapter, the
-//! live capture and the challenge. The module owns the Authenticator's side of WIP-201 §3.8.2:
-//! it verifies the Verifier's channel attestation, chooses the first Engine configuration the
-//! Relying Party offered whose release manifest a trusted [`FlamingoEngineProvider`] signed, seals
-//! the request, and verifies the returned Flamingo Token. No entry is sent before every check
-//! passes.
+//! live capture and the challenge. The module owns the Authenticator's side of WIP-201 §4.7:
+//! it verifies the Verifier's channel attestation, chooses a WIP-202 pipeline of the attested
+//! release, which a trusted [`FlamingoEngineProvider`] must have signed, seals the request, and
+//! verifies the returned Flamingo Token. No entry is sent before every check passes.
 //!
 //! Legacy connections use [`FlamingoMatcher::new`] with app-token headers.
 //! Attested connections use [`FlamingoMatcher::new_attested`] with a host-supplied
@@ -28,7 +27,7 @@ mod errors;
 mod integrity;
 mod types;
 
-pub use engine::{FlamingoEngineConfiguration, FlamingoEngineProvider};
+pub use engine::FlamingoEngineProvider;
 pub use errors::{
     FlamingoComparison, FlamingoError, FlamingoImageFailureReason, FlamingoImageRole,
     FlamingoInputFailureKind, FlamingoInputFailureReason, FlamingoMatchRejection,
@@ -38,14 +37,12 @@ pub use integrity::{
     RequestDigestSigner, RequestIntegrityError, RequestIntegrityPlatform,
     RequestIntegrityProvider, RequestIntegritySession,
 };
-pub use types::{
-    FlamingoDebugReport, FlamingoEntry, FlamingoMatchOutcome, FlamingoMatchRequest,
-    VerifiedFlamingoToken,
-};
+pub use types::FlamingoDebugReport;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use flamingo_verifier_api_types::{MAX_ENTRY_BYTES, MAX_TOTAL_ENTRY_BYTES};
 use flamingo_verifier_client::{
     Config, Error as ClientError, FlamingoVerifierClient, FlamingoVerifierSession,
     PcrMeasurement, VerifiedMatchResult,
@@ -62,9 +59,10 @@ use reqwest::{
 use tokio::sync::OnceCell;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use world_id_core::{
-    primitives::ProofRequest as CoreProofRequest, AuthenticatorError,
-    EmbeddingSimilarityImages,
+    primitives::{ProofRequest as CoreProofRequest, ProofType as CoreProofType},
+    AuthenticatorError, EmbeddingSimilarityImages, FieldElement,
 };
+use world_id_flamingo::PayloadCommitments;
 
 /// A client of the Flamingo Verifier, a cloud TEE service that compares images or embeddings and
 /// signs a Flamingo Token over the comparison.
@@ -124,7 +122,7 @@ impl std::fmt::Debug for FlamingoMatcher {
     }
 }
 
-#[uniffi::export(async_runtime = "tokio")]
+#[uniffi::export]
 impl FlamingoMatcher {
     /// Creates a legacy matcher; supply app-token authentication with [`Self::with_headers`].
     ///
@@ -224,7 +222,7 @@ impl FlamingoMatcher {
 
     /// Returns a new instance that trusts the release manifests of `engine_provider`.
     ///
-    /// Every request runs an Engine configuration whose release manifest this provider signed.
+    /// Every request runs a pipeline of a release manifest this provider signed.
     #[must_use]
     pub fn with_engine_provider(
         &self,
@@ -255,66 +253,42 @@ impl FlamingoMatcher {
             ..self.unconnected()
         })
     }
-
-    /// Sends a WIP-201 request to the Verifier and returns the outcome and optional Engine
-    /// diagnostics.
-    ///
-    /// Prepares an integrity session and signs the WebSocket upgrade before the request flow:
-    ///
-    /// - Opens a WebSocket session and verifies the enclave assignment delivered on it, including
-    ///   PCRs unless explicitly bypassed.
-    /// - Chooses the first offered Engine configuration that the trusted Engine Provider signed,
-    ///   that has at most 8 response slots, and that the Verifier has loaded.
-    /// - Encrypts and sends the request over the same session using the enclave's attested
-    ///   public key.
-    /// - Decrypts the result and, on success, verifies the Flamingo Token's signature, its
-    ///   signing-key attestation and that its claims match the request.
-    ///
-    /// If the Verifier asks for a fresh assignment, the request is sent once more over a new
-    /// session, choosing its configuration again.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FlamingoError::InvalidInput`] before making a network request when a caller value
-    /// is unusable, or [`FlamingoError::Configuration`] if no Engine Provider, or neither trusted
-    /// measurements nor the explicit measurement bypass, has been configured.
-    /// Returns [`FlamingoError::NoSupportedEngine`] without sending the request when no offered
-    /// configuration is available on the assigned Verifier.
-    /// Native authentication failures are returned as [`FlamingoError::RequestIntegrity`].
-    /// Service, transport and verification failures are returned as typed [`FlamingoError`] variants.
-    pub async fn perform_match(
-        &self,
-        request: FlamingoMatchRequest,
-    ) -> Result<FlamingoMatchOutcome, FlamingoError> {
-        let engine_provider = self.engine_provider.as_deref().ok_or_else(|| {
-            FlamingoError::Configuration(
-                "a trusted Engine Provider must be supplied with with_engine_provider"
-                    .to_string(),
-            )
-        })?;
-        perform_match(self.client().await?, engine_provider, request).await
-    }
 }
 
 impl FlamingoMatcher {
     /// Runs the Flamingo exchange of a Proof of Embedding Similarity request (WIP-202).
     ///
-    /// The request follows the WIP-202 entry layout and runs the first live-frame pipeline of the
-    /// release the assigned enclave attests, which the trusted Engine Provider must have signed.
-    /// Nothing is sent until the request is built for that release. A reassignment opens one new
-    /// session and builds the request again.
+    /// Prepares an integrity session and signs the WebSocket upgrade, if configured, then:
+    ///
+    /// - Opens a WebSocket session and verifies the enclave assignment delivered on it, including
+    ///   PCRs unless explicitly bypassed.
+    /// - Chooses the first WIP-202 pipeline of the attested release, which the trusted Engine
+    ///   Provider must have signed, that offers the request's strictness, has at most 8 response
+    ///   slots and takes the labels of `images`.
+    /// - Builds the request for that pipeline with a fresh `nonce`, encrypts it to the enclave's
+    ///   attested public key and sends it over the same session.
+    /// - Decrypts the result and, on success, verifies the Flamingo Token's signature, its
+    ///   signing-key attestation and that its claims match the request.
+    ///
+    /// Nothing is sent until the request is built for the attested release. If the Verifier asks
+    /// for a fresh assignment, one new session is opened and the request is built again.
     ///
     /// # Errors
     ///
-    /// As [`Self::perform_match`]. [`FlamingoError::NoSupportedEngine`] also covers a release
-    /// without a live-frame pipeline or without `match_strictness`, and
-    /// [`FlamingoError::InvalidInput`] a request or images that do not form a valid request.
+    /// Returns [`FlamingoError::InvalidInput`] before making a network request when the request
+    /// is not a Proof of Embedding Similarity or an entry is too large, and once the release is
+    /// known when the request and images do not form a valid request. Returns
+    /// [`FlamingoError::Configuration`] if no Engine Provider, or neither trusted measurements nor
+    /// the explicit measurement bypass, has been configured, and
+    /// [`FlamingoError::NoSupportedEngine`] without sending the request when the attested release
+    /// is not trusted or has no pipeline that takes the images. Native authentication failures
+    /// are returned as [`FlamingoError::RequestIntegrity`]. Service, transport and verification
+    /// failures are returned as typed [`FlamingoError`] variants.
     pub(crate) async fn match_embedding_similarity(
         &self,
         proof_request: &CoreProofRequest,
-        match_strictness: u8,
         images: &EmbeddingSimilarityImages,
-        billing_nullifier: world_id_core::FieldElement,
+        billing_nullifier: FieldElement,
         now: u64,
     ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
         let engine_provider = self.engine_provider.as_deref().ok_or_else(|| {
@@ -328,7 +302,6 @@ impl FlamingoMatcher {
             engine_provider,
             &EmbeddingSimilarityExchange {
                 proof_request,
-                match_strictness,
                 images,
                 billing_nullifier,
                 now,
@@ -488,40 +461,11 @@ fn matcher_config(
         .map_err(|error| FlamingoError::Configuration(error.to_string()))
 }
 
-async fn perform_match<C: MatchClient>(
-    client: &C,
-    engine_provider: &FlamingoEngineProvider,
-    request: FlamingoMatchRequest,
-) -> Result<FlamingoMatchOutcome, FlamingoError> {
-    let mut request = request.prepare()?;
-    let request_timeout =
-        engine_provider.request_timeout(&request.offer, request.pipeline_inputs());
-    let mut reassigned = false;
-
-    loop {
-        // A session carries exactly one request, so a reassignment opens a fresh one.
-        let session = client.connect(request_timeout).await?;
-        let configuration = engine_provider.select(
-            &request.offer,
-            request.pipeline_inputs(),
-            C::attested_release(&session),
-        )?;
-        let bound = request.bind(&configuration, unix_now())?;
-
-        match client.request_match(session, &bound).await {
-            Ok(result) => return Ok(FlamingoMatchOutcome::new(result, configuration)),
-            Err(ClientError::ReassignRequired) if !reassigned => reassigned = true,
-            Err(error) => return Err(verifier_error(&error)),
-        }
-    }
-}
-
 /// What a Proof of Embedding Similarity exchange sends, before the attested release is known.
 struct EmbeddingSimilarityExchange<'a> {
     proof_request: &'a CoreProofRequest,
-    match_strictness: u8,
     images: &'a EmbeddingSimilarityImages,
-    billing_nullifier: world_id_core::FieldElement,
+    billing_nullifier: FieldElement,
     now: u64,
 }
 
@@ -529,10 +473,9 @@ struct EmbeddingSimilarityExchange<'a> {
 pub(crate) struct EmbeddingSimilarityMatch {
     pub result: VerifiedMatchResult,
     /// The salt the request's `nonce` was derived with, which the proof needs (WIP-202 §4.4).
-    pub nonce_salt: world_id_core::FieldElement,
-    /// `R(SHA-256)` of each compared entry, or `0` past the last, which the proof needs too.
-    pub compared_entry_hashes:
-        [world_id_core::FieldElement; world_id_flamingo::MAX_COMPARED],
+    pub nonce_salt: FieldElement,
+    /// What the request commits the token to, which the proof checks the token against.
+    pub commitments: PayloadCommitments,
 }
 
 async fn match_embedding_similarity<C: MatchClient>(
@@ -540,8 +483,16 @@ async fn match_embedding_similarity<C: MatchClient>(
     engine_provider: &FlamingoEngineProvider,
     exchange: &EmbeddingSimilarityExchange<'_>,
 ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
-    let request_timeout =
-        engine_provider.embedding_similarity_timeout(&exchange.images.live_captures);
+    let CoreProofType::EmbeddingSimilarity(params) = &exchange.proof_request.proof_type
+    else {
+        return Err(FlamingoError::invalid_shape(
+            "proof_type",
+            "must be embedding_similarity",
+        ));
+    };
+    check_entry_budget(exchange.images)?;
+    let request_timeout = engine_provider
+        .embedding_similarity_timeout(params.strictness, exchange.images);
     let mut reassigned = false;
 
     loop {
@@ -550,11 +501,18 @@ async fn match_embedding_similarity<C: MatchClient>(
         let release = engine_provider
             .trusted_release(C::attested_release(&session))
             .ok_or(FlamingoError::NoSupportedEngine)?;
+        let pipeline = engine::embedding_similarity_pipelines(
+            release,
+            params.strictness,
+            exchange.images,
+        )
+        .next()
+        .ok_or(FlamingoError::NoSupportedEngine)?;
         // Each request gets a fresh `nonce`, so the Verifier never sees one twice (WIP-201 §4.6).
         let attempt = world_id_core::flamingo_request(
             exchange.proof_request,
             release,
-            exchange.match_strictness,
+            pipeline.pipeline_id,
             exchange.images.clone(),
             exchange.billing_nullifier,
             exchange.now,
@@ -566,7 +524,7 @@ async fn match_embedding_similarity<C: MatchClient>(
                 return Ok(EmbeddingSimilarityMatch {
                     result,
                     nonce_salt: attempt.nonce_salt,
-                    compared_entry_hashes: attempt.compared_entry_hashes,
+                    commitments: attempt.commitments,
                 })
             }
             Err(ClientError::ReassignRequired) if !reassigned => reassigned = true,
@@ -575,20 +533,46 @@ async fn match_embedding_similarity<C: MatchClient>(
     }
 }
 
+/// Rejects entries over the Verifier's per-entry or combined size limit before connecting.
+fn check_entry_budget(images: &EmbeddingSimilarityImages) -> Result<(), FlamingoError> {
+    let sizes = [
+        images.credential_image.len(),
+        images.live_capture.data.len(),
+        images.challenge.as_ref().map_or(0, Vec::len),
+    ]
+    .into_iter()
+    .chain(images.evidence.iter().map(|input| input.data.len()));
+    let (largest, total) = sizes.fold((0, 0usize), |(largest, total), size| {
+        (largest.max(size), total.saturating_add(size))
+    });
+    let exceeded = if largest > MAX_ENTRY_BYTES {
+        Some((FlamingoInputFailureKind::TooLarge, MAX_ENTRY_BYTES))
+    } else if total > MAX_TOTAL_ENTRY_BYTES {
+        Some((
+            FlamingoInputFailureKind::TotalTooLarge,
+            MAX_TOTAL_ENTRY_BYTES,
+        ))
+    } else {
+        None
+    };
+    exceeded.map_or(Ok(()), |(kind, limit)| {
+        Err(FlamingoError::InvalidInput {
+            attribute: "entries".to_string(),
+            reason: format!("must not exceed {limit} bytes"),
+            kind,
+            limit_bytes: Some(limit as u64),
+        })
+    })
+}
+
 fn embedding_similarity_request_error(error: AuthenticatorError) -> FlamingoError {
     match error {
-        AuthenticatorError::NoFlamingoPipeline
-        | AuthenticatorError::MatchStrictnessNotOffered(_) => {
+        AuthenticatorError::InvalidFlamingoPipeline { .. }
+        | AuthenticatorError::StrictnessNotOffered(_) => {
             FlamingoError::NoSupportedEngine
         }
         error => FlamingoError::invalid_shape("request", &error.to_string()),
     }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn verifier_error(error: &ClientError) -> FlamingoError {
@@ -663,17 +647,22 @@ mod tests {
     };
     use world_id_flamingo::FlamingoClaims;
 
-    use super::engine::tests::{provider, ENGINE_HASH, ISS};
+    use world_id_core::{
+        primitives::ProofType, EmbeddingSimilarityImages, FieldElement,
+    };
+
+    use super::engine::tests::{
+        images, manifest, manifest_with_pipelines, pipeline, provider, provider_of,
+        ENGINE_HASH, ILLUMINATED, ISS, LIVE_FRAME,
+    };
     use super::{
-        match_embedding_similarity, perform_match, EmbeddingSimilarityExchange,
-        EmbeddingSimilarityImages, FlamingoEngineConfiguration, FlamingoEngineProvider,
-        FlamingoEntry, FlamingoError, FlamingoMatchOutcome, FlamingoMatchRejection,
-        FlamingoMatchRequest, FlamingoMatcher, MatchClient, RequestDigestSigner,
-        RequestIntegrityError, RequestIntegrityPlatform, RequestIntegrityProvider,
-        RequestIntegritySession,
+        match_embedding_similarity, EmbeddingSimilarityExchange,
+        EmbeddingSimilarityMatch, FlamingoEngineProvider, FlamingoError,
+        FlamingoInputFailureKind, FlamingoMatchRejection, FlamingoMatcher, MatchClient,
+        RequestDigestSigner, RequestIntegrityError, RequestIntegrityPlatform,
+        RequestIntegrityProvider, RequestIntegritySession,
     };
     use crate::requests::tests::embedding_similarity_request;
-    use crate::FieldElement;
 
     struct TestIntegrityProvider {
         prepared: AtomicUsize,
@@ -730,8 +719,7 @@ mod tests {
         Ok(matcher)
     }
 
-    /// The `(pipeline_id, match_strictness, attested release_hash)` of a request sent to the
-    /// Verifier.
+    /// The `(pipeline_id, strictness, attested release_hash)` of a request sent to the Verifier.
     type SentEngine = (u16, u8, [u8; 32]);
 
     struct FakeClient {
@@ -797,7 +785,7 @@ mod tests {
             let payload = request.payload().unwrap();
             self.sent.lock().unwrap().push((
                 payload.pipeline_id,
-                payload.match_strictness,
+                payload.strictness,
                 session,
             ));
             self.requests.lock().unwrap().push(request.clone());
@@ -809,42 +797,6 @@ mod tests {
         }
     }
 
-    /// A credential/live/challenge request offering an unknown release, then the test release.
-    fn request_for(release_hash: [u8; 32]) -> FlamingoMatchRequest {
-        let entry = |data: &[u8]| FlamingoEntry {
-            data: data.to_vec(),
-            meta: Vec::new(),
-        };
-        FlamingoMatchRequest {
-            aud: Arc::new(FieldElement::from(1_928_118)),
-            nonce: Arc::new(FieldElement::from(42)),
-            offered_configurations: vec![
-                FlamingoEngineConfiguration {
-                    release_hash: vec![0x33; 32],
-                    pipeline_id: 1,
-                    match_strictness: 1,
-                },
-                FlamingoEngineConfiguration {
-                    release_hash: release_hash.to_vec(),
-                    pipeline_id: 1,
-                    match_strictness: 2,
-                },
-            ],
-            entries: vec![
-                entry(b"credential image"),
-                entry(b"live image"),
-                entry(b"challenge image"),
-            ],
-            pipeline_inputs: vec![1],
-            compare: vec![0, 1, 2],
-            hints: Vec::new(),
-        }
-    }
-
-    fn request() -> FlamingoMatchRequest {
-        request_for(provider().1)
-    }
-
     fn engines() -> FlamingoEngineProvider {
         provider().0
     }
@@ -854,7 +806,7 @@ mod tests {
     }
 
     fn verified(debug_report: DebugReport) -> MatchResult {
-        let zero = world_id_core::FieldElement::ZERO;
+        let zero = FieldElement::ZERO;
         MatchResult::Success {
             verified: Box::new(VerifiedMatch {
                 statement: AttestedStatement {
@@ -863,12 +815,13 @@ mod tests {
                 },
                 claims: FlamingoClaims {
                     now: 0,
-                    compared_entry_hashes: [zero; 4],
+                    entry_hashes: [zero; 4],
                     aud: zero,
                     nonce: zero,
                     aat: None,
-                    compare_sources: 0,
                     engine_config_hash: zero,
+                    pipeline_type: zero,
+                    strictness: 2,
                     billing_nullifier: zero,
                 },
                 verifier_key: world_id_core::EdDSAPrivateKey::from_bytes([7; 32])
@@ -889,8 +842,66 @@ mod tests {
         ])
     }
 
-    #[tokio::test]
-    async fn returns_typed_sealed_rejections() {
+    /// The time the fixtures run at, 300 s before their request expires.
+    const NOW: u64 = 1_700_000_000;
+
+    fn frame() -> EmbeddingSimilarityImages {
+        images("live_frame", &[])
+    }
+
+    /// The fixture request at `strictness`.
+    fn request_at(strictness: u8) -> world_id_core::primitives::ProofRequest {
+        let mut request = embedding_similarity_request(b"challenge image", None).0;
+        let ProofType::EmbeddingSimilarity(params) = &mut request.proof_type else {
+            unreachable!("the fixture is an embedding similarity request");
+        };
+        params.strictness = strictness;
+        request
+    }
+
+    async fn match_embedding(
+        client: &FakeClient,
+        images: &EmbeddingSimilarityImages,
+    ) -> Result<MatchResult, FlamingoError> {
+        match_embedding_with(client, &engines(), 2, images)
+            .await
+            .map(|matched| matched.result)
+    }
+
+    async fn match_embedding_with(
+        client: &FakeClient,
+        engine_provider: &FlamingoEngineProvider,
+        strictness: u8,
+        images: &EmbeddingSimilarityImages,
+    ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
+        match_embedding_similarity(
+            client,
+            engine_provider,
+            &EmbeddingSimilarityExchange {
+                proof_request: &request_at(strictness),
+                images,
+                billing_nullifier: 11u64.into(),
+                now: NOW,
+            },
+        )
+        .await
+    }
+
+    /// Runs the fixture exchange on `matcher`.
+    async fn run(matcher: &FlamingoMatcher) -> Result<(), FlamingoError> {
+        matcher
+            .match_embedding_similarity(
+                &request_at(2),
+                &frame(),
+                FieldElement::ZERO,
+                NOW,
+            )
+            .await
+            .map(|_| ())
+    }
+
+    #[test]
+    fn returns_typed_sealed_rejections() {
         use flamingo_verifier_sealed_types::{
             ImageFailureReason, ImageRole, ValidationTarget,
         };
@@ -928,19 +939,7 @@ mod tests {
             ),
             (FailureReason::Internal, FlamingoMatchRejection::Internal),
         ] {
-            let client = FakeClient::new([Ok(MatchResult::Failed {
-                reason,
-                debug_report: DebugReport::NotProduced,
-            })]);
-
-            let outcome = perform_match(&client, &engines(), request())
-                .await
-                .expect("a sealed rejection is an outcome");
-
-            let FlamingoMatchOutcome::Rejected { reason, .. } = outcome else {
-                panic!("expected a rejection");
-            };
-            assert_eq!(reason, expected);
+            assert_eq!(FlamingoMatchRejection::from(reason), expected);
         }
     }
 
@@ -955,7 +954,7 @@ mod tests {
             ClientError::ConnectionClosed,
         ] {
             let client = FakeClient::new([Err(error)]);
-            assert!(perform_match(&client, &engines(), request()).await.is_err());
+            assert!(match_embedding(&client, &frame()).await.is_err());
             assert_eq!(client.assignments.load(Ordering::Relaxed), 1);
             assert_eq!(client.sent().len(), 1);
         }
@@ -1112,7 +1111,7 @@ mod tests {
             .with_headers(headers())
             .unwrap();
         assert!(matches!(
-            matcher.perform_match(request()).await,
+            run(&matcher).await,
             Err(FlamingoError::Transport { .. })
         ));
         let upgrade = seen.await.unwrap();
@@ -1262,7 +1261,7 @@ mod tests {
             matcher.with_measurements(measurements()).unwrap(),
         ] {
             assert!(matches!(
-                matcher.perform_match(request()).await,
+                run(&matcher).await,
                 Err(FlamingoError::Configuration(_))
             ));
         }
@@ -1287,7 +1286,7 @@ mod tests {
                 .unwrap()
                 .with_engine_provider(engine_provider());
             assert!(matches!(
-                matcher.perform_match(request()).await,
+                run(&matcher).await,
                 Err(FlamingoError::Transport { .. })
             ));
             let upgrade = seen.await.unwrap();
@@ -1318,7 +1317,7 @@ mod tests {
         .unwrap()
         .with_engine_provider(engine_provider());
         assert!(matches!(
-            matcher.perform_match(request()).await,
+            run(&matcher).await,
             Err(FlamingoError::RequestIntegrity(
                 RequestIntegrityError::Unavailable
             ))
@@ -1347,7 +1346,7 @@ mod tests {
 
         // The stub closes right after the upgrade, so the session fails before any assignment.
         assert!(matches!(
-            matcher.perform_match(request()).await,
+            run(&matcher).await,
             Err(FlamingoError::Transport { .. })
         ));
 
@@ -1373,7 +1372,7 @@ mod tests {
             );
             let assignment = format!(
                 r#"{{"type":"assignment","attestation":"hEBAQEA=","public_key":"a2V5","release_manifest":"{}"}}"#,
-                super::engine::tests::manifest(ENGINE_HASH, 4, "release-1").0
+                manifest(ENGINE_HASH, 4, "release-1").0
             );
             socket.send(Message::Text(assignment.into())).await.unwrap();
             let mut binary = 0;
@@ -1391,7 +1390,7 @@ mod tests {
             .with_headers(headers())
             .unwrap();
 
-        let error = matcher.perform_match(request()).await.unwrap_err();
+        let error = run(&matcher).await.unwrap_err();
 
         assert!(matches!(error, FlamingoError::Channel { .. }));
         drop(matcher);
@@ -1399,96 +1398,197 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_the_first_offered_configuration_of_the_attested_release() {
+    async fn embedding_similarity_runs_the_attested_trusted_release() {
         let client = FakeClient::new([Ok(verified(DebugReport::NotProduced))]);
-        let (_, release_hash) = provider();
 
-        let outcome = perform_match(&client, &engines(), request())
+        let matched = match_embedding_with(&client, &engines(), 2, &frame())
             .await
-            .expect("match should succeed");
+            .unwrap();
 
-        let FlamingoMatchOutcome::Matched {
-            token,
-            configuration,
-            ..
-        } = outcome
-        else {
-            panic!("expected a matched outcome");
-        };
-        assert_eq!(token.as_bytes(), b"signed-token");
-        assert_eq!(token.signing_key_attestation(), b"signing-key-attestation");
-        assert_eq!(configuration.release_hash, release_hash);
-        assert_eq!(configuration.match_strictness, 2);
+        assert!(matches!(matched.result, MatchResult::Success { .. }));
         assert_eq!(client.sent(), [(1, 2, provider().1)]);
+        let requests = client.requests.lock().unwrap().clone();
+        let [request] = requests.as_slice() else {
+            panic!("expected one request");
+        };
+        let rp_nonce = request_at(2).nonce;
+        assert_eq!(
+            request.nonce,
+            world_id_proof::embedding_similarity_proof::flamingo_nonce(
+                rp_nonce,
+                matched.nonce_salt
+            ),
+            "the Verifier sees only the nonce derived from the RP's and the returned salt"
+        );
+        assert_ne!(request.nonce, rp_nonce);
+        assert_eq!(request.billing_nullifier, 11u64.into());
+        assert_eq!(request.expires_at, 1_700_000_300);
+        let payload = request.payload().unwrap();
+        assert_eq!(payload.strictness, 2);
+        assert_eq!(
+            payload.entries,
+            [
+                Some(b"credential image".to_vec()),
+                Some(b"live_frame image".to_vec()),
+                Some(b"challenge image".to_vec()),
+            ]
+        );
+        assert_eq!(
+            matched.commitments.engine_config_hash,
+            world_id_flamingo::engine_config_hash(&provider().1, 1)
+        );
     }
 
     #[tokio::test]
-    async fn sends_nothing_when_the_attested_release_was_not_offered() {
+    async fn embedding_similarity_runs_the_pipeline_taking_the_labels() {
+        let slots = [200, 400, 800];
+        let (manifest, release_hash) = manifest_with_pipelines(
+            ISS,
+            ENGINE_HASH,
+            "release-1",
+            &serde_json::json!([
+                pipeline(1, LIVE_FRAME, &slots),
+                pipeline(2, ILLUMINATED, &slots),
+            ]),
+        );
         let client = FakeClient::with_release(
-            [0x44; 32],
+            release_hash,
             [Ok(verified(DebugReport::NotProduced))],
         );
+        let lightguard = images("illuminated_frame", &["unilluminated_frame"]);
 
-        let error = perform_match(&client, &engines(), request())
+        match_embedding_with(&client, &provider_of(&[&manifest]), 1, &lightguard)
             .await
-            .expect_err("the attested release was not offered");
+            .unwrap();
 
-        assert!(matches!(error, FlamingoError::NoSupportedEngine));
-        assert_eq!(client.assignments.load(Ordering::Relaxed), 1);
+        assert_eq!(client.sent(), [(2, 1, release_hash)]);
+        let payload = client.requests.lock().unwrap()[0].payload().unwrap();
+        assert_eq!(
+            payload.entries,
+            [
+                Some(b"credential image".to_vec()),
+                Some(b"illuminated_frame image".to_vec()),
+                Some(b"unilluminated_frame image".to_vec()),
+                Some(b"challenge image".to_vec()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn embedding_similarity_sends_nothing_the_release_cannot_run() {
+        let mut other_challenge = frame();
+        other_challenge.challenge = Some(b"another image".to_vec());
+        for (client, strictness, images, case) in [
+            (
+                FakeClient::with_release([0x44; 32], []),
+                2,
+                frame(),
+                "untrusted release",
+            ),
+            (FakeClient::new([]), 3, frame(), "strictness not offered"),
+            (
+                FakeClient::new([]),
+                2,
+                images("illuminated_frame", &["unilluminated_frame"]),
+                "labels not taken",
+            ),
+            (FakeClient::new([]), 2, other_challenge, "wrong challenge"),
+        ] {
+            let error = match_embedding_with(&client, &engines(), strictness, &images)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{case}: the request cannot run"));
+            assert!(
+                matches!(
+                    error,
+                    FlamingoError::NoSupportedEngine
+                        | FlamingoError::InvalidInput { .. }
+                ),
+                "{case}: {error:?}"
+            );
+            assert!(client.sent().is_empty(), "{case}: no entry may be sent");
+        }
+    }
+
+    #[tokio::test]
+    async fn embedding_similarity_refuses_a_pipeline_with_too_many_response_slots() {
+        let (manifest, release_hash) = manifest(ENGINE_HASH, 9, "release-1");
+        let client = FakeClient::with_release(release_hash, []);
+        assert!(matches!(
+            match_embedding_with(&client, &provider_of(&[&manifest]), 2, &frame())
+                .await,
+            Err(FlamingoError::NoSupportedEngine)
+        ));
         assert!(client.sent().is_empty(), "no entry may be sent");
     }
 
     #[tokio::test]
-    async fn invalid_requests_fail_before_assignment() {
-        let client = FakeClient::new([]);
-        let mut request = request();
-        request.compare = vec![0, 3];
+    async fn oversized_entries_fail_before_assignment() {
+        use flamingo_verifier_api_types::{MAX_ENTRY_BYTES, MAX_TOTAL_ENTRY_BYTES};
 
-        let error = perform_match(&client, &engines(), request)
-            .await
-            .expect_err("compare names a missing entry");
-
-        assert!(matches!(error, FlamingoError::InvalidInput { .. }));
-        assert_eq!(client.assignments.load(Ordering::Relaxed), 0);
+        let mut too_large = frame();
+        too_large.live_capture.data = vec![0; MAX_ENTRY_BYTES + 1];
+        let mut too_large_in_total =
+            images("illuminated_frame", &["unilluminated_frame"]);
+        too_large_in_total.live_capture.data = vec![0; MAX_ENTRY_BYTES];
+        too_large_in_total.evidence[0].data =
+            vec![0; MAX_TOTAL_ENTRY_BYTES - MAX_ENTRY_BYTES];
+        for (images, kind, limit) in [
+            (
+                too_large,
+                FlamingoInputFailureKind::TooLarge,
+                MAX_ENTRY_BYTES,
+            ),
+            (
+                too_large_in_total,
+                FlamingoInputFailureKind::TotalTooLarge,
+                MAX_TOTAL_ENTRY_BYTES,
+            ),
+        ] {
+            let client = FakeClient::new([]);
+            let Err(FlamingoError::InvalidInput {
+                kind: actual,
+                limit_bytes,
+                ..
+            }) = match_embedding(&client, &images).await
+            else {
+                panic!("an entry budget should be enforced");
+            };
+            assert_eq!(actual, kind);
+            assert_eq!(limit_bytes, Some(limit as u64));
+            assert_eq!(client.assignments.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[tokio::test]
-    async fn reassigns_and_reseals_exactly_once() {
+    async fn embedding_similarity_reassigns_exactly_once() {
         let client = FakeClient::new([
             Err(ClientError::ReassignRequired),
-            Ok(MatchResult::Failed {
-                reason: FailureReason::MatchBelowThreshold(
-                    flamingo_verifier_sealed_types::ComparisonRole::SelfieChallenge,
-                ),
-                debug_report: DebugReport::NotProduced,
-            }),
+            Ok(verified(DebugReport::NotProduced)),
         ]);
-
-        let outcome = perform_match(&client, &engines(), request())
-            .await
-            .expect("fresh assignment should recover the match request");
-
-        assert!(matches!(
-            outcome,
-            FlamingoMatchOutcome::Rejected {
-                reason: FlamingoMatchRejection::MatchBelowThreshold { .. },
-                ..
-            }
-        ));
+        assert!(match_embedding(&client, &frame()).await.is_ok());
         assert_eq!(client.assignments.load(Ordering::Relaxed), 2);
+        let requests = client.requests.lock().unwrap().clone();
+        let [first, second] = requests.as_slice() else {
+            panic!("expected two requests");
+        };
+        assert_ne!(first.nonce, second.nonce, "each request gets a fresh nonce");
+
+        let client = FakeClient::new([
+            Err(ClientError::ReassignRequired),
+            Err(ClientError::ReassignRequired),
+        ]);
+        assert!(matches!(
+            match_embedding(&client, &frame()).await,
+            Err(FlamingoError::ReassignmentRequired)
+        ));
         assert_eq!(client.sent().len(), 2);
     }
 
     #[tokio::test]
-    async fn reassignment_selects_and_binds_the_new_release() {
-        use super::engine::tests::{jwk, manifest, metadata};
+    async fn reassignment_builds_the_request_for_the_new_release() {
         let (a, release_a) = manifest(ENGINE_HASH, 4, "release-1");
         let (b, release_b) = manifest(ENGINE_HASH, 2, "release-1");
-        let provider = FlamingoEngineProvider::from_metadata(
-            ISS,
-            &metadata(&[&a, &b], &[jwk("release-1", "active")]),
-        )
-        .unwrap();
         let mut client = FakeClient::with_release(
             release_a,
             [
@@ -1497,69 +1597,17 @@ mod tests {
             ],
         );
         client.reassigned_release = Some(release_b);
-        let mut request = request_for(release_b);
-        request.offered_configurations[0].release_hash = release_a.to_vec();
-        let outcome = perform_match(&client, &provider, request).await.unwrap();
-        assert_eq!(client.sent(), [(1, 1, release_a), (1, 2, release_b)]);
-        assert!(
-            matches!(outcome, FlamingoMatchOutcome::Matched { configuration, .. }
-            if configuration.release_hash == release_b)
+
+        let matched =
+            match_embedding_with(&client, &provider_of(&[&a, &b]), 2, &frame())
+                .await
+                .unwrap();
+
+        assert_eq!(client.sent(), [(1, 2, release_a), (1, 2, release_b)]);
+        assert_eq!(
+            matched.commitments.engine_config_hash,
+            world_id_flamingo::engine_config_hash(&release_b, 1)
         );
-    }
-
-    #[tokio::test]
-    async fn does_not_retry_a_second_stale_assignment() {
-        let client = FakeClient::new([
-            Err(ClientError::ReassignRequired),
-            Err(ClientError::ReassignRequired),
-        ]);
-
-        let error = perform_match(&client, &engines(), request())
-            .await
-            .expect_err("a second stale assignment should be surfaced");
-
-        assert!(matches!(error, FlamingoError::ReassignmentRequired));
-        assert_eq!(client.assignments.load(Ordering::Relaxed), 2);
-    }
-
-    #[tokio::test]
-    async fn reports_survive_success_and_rejection() {
-        for debug_report in [
-            DebugReport::Available {
-                json: "{ \"raw\": [1, 2] }\n".to_owned(),
-            },
-            DebugReport::NotProduced,
-            DebugReport::OmittedTooLarge {
-                original_size_bytes: 200_000,
-            },
-        ] {
-            for rejected in [false, true] {
-                let result = if rejected {
-                    MatchResult::Failed {
-                        reason: FailureReason::Internal,
-                        debug_report: debug_report.clone(),
-                    }
-                } else {
-                    verified(debug_report.clone())
-                };
-                let client = FakeClient::new([Ok(result)]);
-
-                let report = match perform_match(&client, &engines(), request())
-                    .await
-                    .unwrap()
-                {
-                    FlamingoMatchOutcome::Matched { debug_report, .. } => {
-                        assert!(!rejected);
-                        debug_report
-                    }
-                    FlamingoMatchOutcome::Rejected { debug_report, .. } => {
-                        assert!(rejected);
-                        debug_report
-                    }
-                };
-                assert_eq!(report, debug_report.clone().into());
-            }
-        }
     }
 
     #[tokio::test]
@@ -1569,9 +1617,7 @@ mod tests {
                 code: "enclave_not_ready".to_owned(),
                 allow_retry,
             })]);
-            let error = perform_match(&client, &engines(), request())
-                .await
-                .unwrap_err();
+            let error = match_embedding(&client, &frame()).await.unwrap_err();
             assert!(
                 matches!(error, FlamingoError::Service { code, allow_retry: actual } if code == "enclave_not_ready" && actual == allow_retry)
             );
@@ -1601,169 +1647,12 @@ mod tests {
             ),
         ] {
             let client = FakeClient::new([Err(error)]);
-            let error = perform_match(&client, &engines(), request())
-                .await
-                .unwrap_err();
+            let error = match_embedding(&client, &frame()).await.unwrap_err();
             assert_eq!(
                 std::mem::discriminant(&error),
                 std::mem::discriminant(&expected)
             );
             assert_eq!(client.assignments.load(Ordering::Relaxed), 1);
         }
-    }
-
-    /// The time the embedding similarity fixtures run at, 300 s before their request expires.
-    const EMBEDDING_NOW: u64 = 1_700_000_000;
-
-    fn images() -> EmbeddingSimilarityImages {
-        EmbeddingSimilarityImages {
-            credential_image: b"credential image".to_vec(),
-            live_captures: vec![world_id_core::LiveCapture {
-                role: "live_frame".to_string(),
-                data: b"live image".to_vec(),
-                meta: Vec::new(),
-            }],
-            challenge: Some(b"challenge image".to_vec()),
-        }
-    }
-
-    async fn match_embedding(
-        client: &FakeClient,
-        match_strictness: u8,
-        images: &EmbeddingSimilarityImages,
-    ) -> Result<MatchResult, FlamingoError> {
-        match_embedding_with(client, &engines(), match_strictness, images)
-            .await
-            .map(|matched| matched.result)
-    }
-
-    async fn match_embedding_with(
-        client: &FakeClient,
-        engine_provider: &FlamingoEngineProvider,
-        match_strictness: u8,
-        images: &EmbeddingSimilarityImages,
-    ) -> Result<super::EmbeddingSimilarityMatch, FlamingoError> {
-        let proof_request = embedding_similarity_request(b"challenge image", None);
-        match_embedding_similarity(
-            client,
-            engine_provider,
-            &EmbeddingSimilarityExchange {
-                proof_request: &proof_request.0,
-                match_strictness,
-                images,
-                billing_nullifier: 11u64.into(),
-                now: EMBEDDING_NOW,
-            },
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn embedding_similarity_runs_the_attested_trusted_release() {
-        let client = FakeClient::new([Ok(verified(DebugReport::NotProduced))]);
-
-        let matched = match_embedding_with(&client, &engines(), 2, &images())
-            .await
-            .unwrap();
-
-        assert!(matches!(matched.result, MatchResult::Success { .. }));
-        assert_eq!(client.sent(), [(1, 2, provider().1)]);
-        let requests = client.requests.lock().unwrap().clone();
-        let [request] = requests.as_slice() else {
-            panic!("expected one request");
-        };
-        let rp_nonce = embedding_similarity_request(b"challenge image", None)
-            .0
-            .nonce;
-        assert_eq!(
-            request.nonce,
-            world_id_proof::embedding_similarity_proof::flamingo_nonce(
-                rp_nonce,
-                matched.nonce_salt
-            ),
-            "the Verifier sees only the nonce derived from the RP's and the returned salt"
-        );
-        assert_ne!(request.nonce, rp_nonce);
-        assert_eq!(request.billing_nullifier, 11u64.into());
-        assert_eq!(request.expires_at, 1_700_000_300);
-        let payload = request.payload().unwrap();
-        assert_eq!(payload.compare, [0, 1, 2]);
-        assert_eq!(payload.pipeline_inputs, [1]);
-        let entries: Vec<&[u8]> = payload
-            .entries
-            .iter()
-            .map(|entry| entry.data.as_slice())
-            .collect();
-        assert_eq!(
-            entries,
-            [&b"credential image"[..], b"live image", b"challenge image"]
-        );
-    }
-
-    #[tokio::test]
-    async fn embedding_similarity_sends_nothing_the_release_cannot_run() {
-        let mut other_challenge = images();
-        other_challenge.challenge = Some(b"another image".to_vec());
-        for (client, match_strictness, images) in [
-            (FakeClient::with_release([0x44; 32], []), 2, images()),
-            (FakeClient::new([]), 9, images()),
-            (FakeClient::new([]), 2, other_challenge),
-        ] {
-            let error = match_embedding(&client, match_strictness, &images)
-                .await
-                .expect_err("the request cannot run");
-            assert!(matches!(
-                error,
-                FlamingoError::NoSupportedEngine | FlamingoError::InvalidInput { .. }
-            ));
-            assert!(client.sent().is_empty(), "no entry may be sent");
-        }
-    }
-
-    #[tokio::test]
-    async fn embedding_similarity_refuses_a_pipeline_with_too_many_response_slots() {
-        use super::engine::tests::{jwk, manifest, metadata};
-
-        let (manifest, release_hash) = manifest(
-            ENGINE_HASH,
-            super::engine::MAX_RESPONSE_SLOTS + 1,
-            "release-1",
-        );
-        let engine_provider = FlamingoEngineProvider::from_metadata(
-            ISS,
-            &metadata(&[&manifest], &[jwk("release-1", "active")]),
-        )
-        .unwrap();
-        let client = FakeClient::with_release(release_hash, []);
-        assert!(matches!(
-            match_embedding_with(&client, &engine_provider, 2, &images()).await,
-            Err(FlamingoError::NoSupportedEngine)
-        ));
-        assert!(client.sent().is_empty(), "no entry may be sent");
-    }
-
-    #[tokio::test]
-    async fn embedding_similarity_reassigns_exactly_once() {
-        let client = FakeClient::new([
-            Err(ClientError::ReassignRequired),
-            Ok(verified(DebugReport::NotProduced)),
-        ]);
-        assert!(match_embedding(&client, 2, &images()).await.is_ok());
-        assert_eq!(client.assignments.load(Ordering::Relaxed), 2);
-        let requests = client.requests.lock().unwrap().clone();
-        let [first, second] = requests.as_slice() else {
-            panic!("expected two requests");
-        };
-        assert_ne!(first.nonce, second.nonce, "each request gets a fresh nonce");
-
-        let client = FakeClient::new([
-            Err(ClientError::ReassignRequired),
-            Err(ClientError::ReassignRequired),
-        ]);
-        assert!(matches!(
-            match_embedding(&client, 2, &images()).await,
-            Err(FlamingoError::ReassignmentRequired)
-        ));
-        assert_eq!(client.sent().len(), 2);
     }
 }

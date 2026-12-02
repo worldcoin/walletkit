@@ -8,7 +8,7 @@ use flamingo_verifier_client::VerifiedMatchResult;
 use flamingo_verifier_sealed_types::FailureReason;
 use world_id_core::{
     primitives::billing::BillingWitness, EmbeddingSimilarityImages, FieldElement,
-    FlamingoResult, LiveCapture as CoreLiveCapture,
+    FlamingoResult, LabeledInput as CoreLabeledInput,
 };
 use world_id_flamingo::FlamingoToken;
 
@@ -32,10 +32,15 @@ pub struct EmbeddingSimilarityInputs {
     pub credential_image: Vec<u8>,
     /// The PCP's Orb-signed `hashes.json`, to which the `PoH` Credential's claim 0 commits.
     pub hashes_json: Vec<u8>,
-    /// The live captures, one per input of the attested pipeline and in the order of its
-    /// `inputs`. The first is the one compared, and the one to send the RP when the request
-    /// asks for it (`EmbeddingSimilarityRequest::return_live_capture`).
-    pub live_captures: Vec<LiveCapture>,
+    /// The live capture the pipeline compares, labeled as the pipeline's `live_capture` input,
+    /// e.g. `live_frame`. It is the one to send the RP when the request asks for it
+    /// (`EmbeddingSimilarityRequest::return_live_capture`).
+    pub live_capture: LabeledInput,
+    /// Further captures that support the liveness of `live_capture`, labeled as the pipeline's
+    /// `live_capture_evidence` inputs in any order, e.g. the `unilluminated_frame` of a
+    /// `LightGuard` capture whose `live_capture` is the `illuminated_frame`. Empty for a
+    /// single-frame capture.
+    pub evidence: Vec<LabeledInput>,
     /// The RP's challenge image, which must hash to the request's `challenge_hash`, or `None`
     /// for a request without a challenge.
     pub challenge: Option<Vec<u8>>,
@@ -49,33 +54,29 @@ impl std::fmt::Debug for EmbeddingSimilarityInputs {
     }
 }
 
-/// One live capture, the entry of one input of the attested pipeline.
+/// One capture, labeled as the pipeline input it fills.
 #[derive(Clone, uniffi::Record)]
-pub struct LiveCapture {
-    /// The `role` of the pipeline input it is, e.g. `live_frame`.
-    pub role: String,
+pub struct LabeledInput {
+    /// The `label` of the pipeline input, e.g. `live_frame` or `illuminated_frame`.
+    pub label: String,
     /// The encoded image.
     pub data: Vec<u8>,
-    /// How the pipeline reads `data`, e.g. which frame of a `LightGuard` capture it is. Empty if
-    /// the pipeline needs nothing.
-    pub meta: Vec<u8>,
 }
 
 /// Omits the image, which is biometric data.
-impl std::fmt::Debug for LiveCapture {
+impl std::fmt::Debug for LabeledInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LiveCapture")
-            .field("role", &self.role)
+        f.debug_struct("LabeledInput")
+            .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }
 
-impl From<LiveCapture> for CoreLiveCapture {
-    fn from(capture: LiveCapture) -> Self {
+impl From<LabeledInput> for CoreLabeledInput {
+    fn from(input: LabeledInput) -> Self {
         Self {
-            role: capture.role,
-            data: capture.data,
-            meta: capture.meta,
+            label: input.label,
+            data: input.data,
         }
     }
 }
@@ -105,16 +106,16 @@ impl Authenticator {
     ///
     /// If `billing_contract` bills the request's RP, the World ID first registers with it
     /// (WIP-107), unless a registration is cached. `matcher` then compares the Credential image,
-    /// the live capture and the challenge on an attested Flamingo Verifier, and the proof is
-    /// generated from its token. The session's `r` seed is cached like [`Self::generate_proof`]'s.
+    /// the live capture and the challenge on an attested Flamingo Verifier, at the strictness the
+    /// request sets and with the first pipeline of the attested release that takes the captures'
+    /// labels, and the proof is generated from its token. The session's `r` seed is cached like
+    /// [`Self::generate_proof`]'s.
     ///
     /// # Arguments
     /// * `proof_request` — the RP's Proof of Embedding Similarity request.
     /// * `matcher` — a Flamingo Verifier client with a trusted Engine Provider.
-    /// * `inputs` — the PCP's Credential image and `hashes.json`, the live captures and the
-    ///   challenge, if the request has one.
-    /// * `match_strictness` — the Authenticator Provider's match strictness level, which the
-    ///   attested release must offer.
+    /// * `inputs` — the PCP's Credential image and `hashes.json`, the labeled live capture and
+    ///   evidence, and the challenge, if the request has one.
     /// * `billing_contract` — the environment's WIP-107 Billing Contract (see
     ///   `Environment::billing_contract_address`), or `None` to bill no RP.
     /// * `now` — the current Unix time in seconds; the system clock if `None`.
@@ -132,7 +133,6 @@ impl Authenticator {
         proof_request: &ProofRequest,
         matcher: &FlamingoMatcher,
         inputs: EmbeddingSimilarityInputs,
-        match_strictness: u8,
         billing_contract: Option<String>,
         now: Option<u64>,
     ) -> Result<EmbeddingSimilarityOutcome, WalletKitError> {
@@ -165,8 +165,9 @@ impl Authenticator {
             self.fetch_inclusion_proof_with_cache(now).await?;
         let images = EmbeddingSimilarityImages {
             credential_image: inputs.credential_image,
-            live_captures: inputs.live_captures.into_iter().map(Into::into).collect(),
+            live_capture: inputs.live_capture.into(),
             challenge: inputs.challenge,
+            evidence: inputs.evidence.into_iter().map(Into::into).collect(),
         };
         let (exchanged, billing) = self
             .match_billed(
@@ -174,7 +175,6 @@ impl Authenticator {
                     proof_request,
                     matcher,
                     images: &images,
-                    match_strictness,
                     billing_contract,
                     fixed_now,
                 },
@@ -207,7 +207,7 @@ impl Authenticator {
             verifier_key: verified.verifier_key,
             signing_key_attestation: verified.statement.signing_key_attestation.into(),
             nonce_salt: exchanged.nonce_salt,
-            compared_entry_hashes: exchanged.compared_entry_hashes,
+            commitments: exchanged.commitments,
         };
 
         let session_id_r_seed = self.cached_session_seed(request, now);
@@ -240,7 +240,6 @@ struct BilledExchange<'a> {
     proof_request: &'a ProofRequest,
     matcher: &'a FlamingoMatcher,
     images: &'a EmbeddingSimilarityImages,
-    match_strictness: u8,
     billing_contract: Option<Address>,
     fixed_now: Option<u64>,
 }
@@ -276,7 +275,6 @@ impl Authenticator {
                 .matcher
                 .match_embedding_similarity(
                     &exchange.proof_request.0,
-                    exchange.match_strictness,
                     exchange.images,
                     billing_nullifier,
                     resolve_now(exchange.fixed_now)?,
