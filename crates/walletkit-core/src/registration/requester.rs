@@ -98,6 +98,8 @@ impl RegistrationRequester {
             (class == RequestedClass::Admin).then(|| signer.onchain_signer_address()),
             response_key.public_key(),
             name,
+            None,
+            None,
             &request_id,
         )
         .map_err(AuthenticatorError::from)?;
@@ -785,6 +787,7 @@ mod tests {
                 format: PLAINTEXT_VAULT_FORMAT.to_string(),
                 data: Zeroizing::new(b"secret-vault-bytes".to_vec()),
             }),
+            attachments: Vec::new(),
         });
         let verify = |s: [u8; 32]| {
             let (config, store, result) = (config.clone(), store.clone(), &result);

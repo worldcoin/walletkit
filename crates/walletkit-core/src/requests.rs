@@ -78,14 +78,15 @@ impl ProofRequest {
             return None;
         };
         Some(EmbeddingSimilarityRequest {
-            challenge_hash: Arc::new(params.challenge_hash.into()),
+            challenge_hash: params.challenge_hash.map(|hash| Arc::new(hash.into())),
+            return_live_capture: params.return_live_capture,
             aat_required: params.aat.as_ref().is_some_and(|aat| aat.required),
         })
     }
 
     /// Returns whether `challenge` is the image this request's `challenge_hash` commits to,
-    /// `R(SHA-256(challenge))`. Always `false` for requests that are not a Proof of Embedding
-    /// Similarity.
+    /// `R(SHA-256(challenge))`. Always `false` for requests without a challenge, including those
+    /// that are not a Proof of Embedding Similarity.
     ///
     /// The RP signs only the hash, so the challenge image it sends alongside must be checked
     /// before it is used.
@@ -98,8 +99,10 @@ impl ProofRequest {
         let CoreProofType::EmbeddingSimilarity(params) = &self.0.proof_type else {
             return false;
         };
-        CoreFieldElement::from_digest(&Sha256::digest(&challenge).into())
-            == params.challenge_hash
+        params.challenge_hash
+            == Some(CoreFieldElement::from_digest(
+                &Sha256::digest(&challenge).into(),
+            ))
     }
 }
 
@@ -117,9 +120,12 @@ pub enum ProofRequestType {
 /// The parameters of a Proof of Embedding Similarity request (WIP-202 §4.4).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct EmbeddingSimilarityRequest {
-    /// `R(SHA-256(challenge))` of the challenge image the RP chose; see
-    /// [`ProofRequest::matches_challenge`].
-    pub challenge_hash: Arc<FieldElement>,
+    /// `R(SHA-256(challenge))` of the challenge image the RP chose, or `None` for a request
+    /// without a challenge; see [`ProofRequest::matches_challenge`].
+    pub challenge_hash: Option<Arc<FieldElement>>,
+    /// Whether the RP asks for the compared live capture next to the proof, which the proof then
+    /// commits to. Send it the first of `EmbeddingSimilarityInputs::live_captures`.
+    pub return_live_capture: bool,
     /// Whether the RP requires the proof to come with a verified Authenticator Assertion Token.
     pub aat_required: bool,
 }
@@ -238,9 +244,10 @@ pub(crate) mod tests {
         let params = EmbeddingSimilarityParams {
             action: FieldElement::from_be_bytes(&action)
                 .expect("action is in the field"),
-            challenge_hash: FieldElement::from_digest(
+            challenge_hash: Some(FieldElement::from_digest(
                 &Sha256::digest(challenge).into(),
-            ),
+            )),
+            return_live_capture: false,
             aat,
         };
         let json = serde_json::to_string(&base_core_request(
@@ -277,9 +284,12 @@ pub(crate) mod tests {
             .expect("embedding similarity request");
 
         assert_eq!(
-            params.challenge_hash.0,
-            FieldElement::from_digest(&Sha256::digest(b"challenge").into())
+            params.challenge_hash.map(|hash| hash.0),
+            Some(FieldElement::from_digest(
+                &Sha256::digest(b"challenge").into()
+            ))
         );
+        assert!(!params.return_live_capture);
         assert!(params.aat_required);
 
         let without_aat = embedding_similarity_request(b"challenge", None)
