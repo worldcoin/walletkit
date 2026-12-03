@@ -9,10 +9,11 @@ use kit_protocol::authenticator::v1::{
 };
 use kit_protocol::host::v1::{AttestRequest, AttestationServiceClient};
 use kit_protocol::issuer::v1::{
-    Attachment, BackupFile, DescribeRequest, DescribeResponse,
-    ExportAttachmentsRequest, ExportAttachmentsResponse, ExportBackupFilesRequest,
-    ExportBackupFilesResponse, ImportAttachmentsRequest, ImportAttachmentsResponse,
-    ImportStatus, IssuerService, IssuerServiceServer,
+    Attachment, AttachmentSummary, BackupFile, DescribeAttachmentsResponse,
+    DescribeRequest, DescribeResponse, ExportAttachmentsRequest,
+    ExportAttachmentsResponse, ExportBackupFilesRequest, ExportBackupFilesResponse,
+    ImportAttachmentsRequest, ImportAttachmentsResponse, ImportStatus, IssuerService,
+    IssuerServiceServer,
 };
 use kit_protocol::nfc::v1::{
     ChipReaderServiceClient, DocumentType, EnrollDocumentRequest,
@@ -77,6 +78,29 @@ impl NfcKit {
 
     fn packages(&self) -> std::sync::MutexGuard<'_, Vec<DocumentPackage>> {
         self.packages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The packages a transfer with this selection carries.
+    fn attachments_for(&self, request: &ExportAttachmentsRequest) -> Vec<Attachment> {
+        if !request
+            .accepted_kinds
+            .iter()
+            .any(|kind| kind == ATTACHMENT_KIND)
+        {
+            return Vec::new();
+        }
+        self.packages()
+            .iter()
+            .filter(|package| {
+                request
+                    .issuer_schema_ids
+                    .contains(&package.issuer_schema_id)
+            })
+            .map(|package| Attachment {
+                kind: ATTACHMENT_KIND.to_owned(),
+                data: encode_package(package),
+            })
+            .collect()
     }
 
     fn keep_package(&self, package: DocumentPackage) -> ImportStatus {
@@ -199,27 +223,26 @@ impl IssuerService for NfcKit {
         _ctx: &Context,
         request: ExportAttachmentsRequest,
     ) -> Result<ExportAttachmentsResponse, BusError> {
-        if !request
-            .accepted_kinds
-            .iter()
-            .any(|kind| kind == ATTACHMENT_KIND)
-        {
-            return Ok(ExportAttachmentsResponse::default());
-        }
+        Ok(ExportAttachmentsResponse {
+            attachments: self.attachments_for(&request),
+        })
+    }
+
+    async fn describe_attachments(
+        &self,
+        _ctx: &Context,
+        request: ExportAttachmentsRequest,
+    ) -> Result<DescribeAttachmentsResponse, BusError> {
         let attachments = self
-            .packages()
-            .iter()
-            .filter(|package| {
-                request
-                    .issuer_schema_ids
-                    .contains(&package.issuer_schema_id)
-            })
-            .map(|package| Attachment {
-                kind: ATTACHMENT_KIND.to_owned(),
-                data: encode_package(package),
+            .attachments_for(&request)
+            .into_iter()
+            .map(|attachment| AttachmentSummary {
+                kind: attachment.kind,
+                size_bytes: u32::try_from(attachment.data.len()).unwrap_or(u32::MAX),
+                contains_biometric_data: true,
             })
             .collect();
-        Ok(ExportAttachmentsResponse { attachments })
+        Ok(DescribeAttachmentsResponse { attachments })
     }
 
     async fn import_attachments(

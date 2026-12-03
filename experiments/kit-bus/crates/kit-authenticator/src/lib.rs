@@ -10,8 +10,8 @@ use kit_protocol::authenticator::v1::{
     CompleteRegistrationRequest, CompleteRegistrationResponse, CredentialRecord,
     CredentialsService, CredentialsServiceServer, ExportVaultRequest,
     ExportVaultResponse, GenerateCredentialSubRequest, GenerateCredentialSubResponse,
-    ListCredentialsRequest, ListCredentialsResponse, RegistrationService,
-    RegistrationServiceServer, SignRecoveryAgentChallengeRequest,
+    ListCredentialsRequest, ListCredentialsResponse, PreviewRegistrationResponse,
+    RegistrationService, RegistrationServiceServer, SignRecoveryAgentChallengeRequest,
     SignRecoveryAgentChallengeResponse, StoreCredentialRequest,
     StoreCredentialResponse, VaultService, VaultServiceServer,
 };
@@ -226,6 +226,39 @@ impl CredentialsService for Authenticator {
 
 #[kit_bus::async_trait]
 impl RegistrationService for Authenticator {
+    async fn preview_registration(
+        &self,
+        ctx: &Context,
+        request: ApproveRegistrationRequest,
+    ) -> Result<PreviewRegistrationResponse, BusError> {
+        require_app(ctx)?;
+        let credential_count = self
+            .vault()
+            .credentials
+            .iter()
+            .filter(|stored| {
+                request.issuer_schema_ids.contains(&stored.issuer_schema_id)
+            })
+            .count();
+        let mut attachments = Vec::new();
+        for (issuer, issuer_schema_ids) in self.issuers_of(&request.issuer_schema_ids) {
+            let described = IssuerServiceClient::new(self.bus.clone(), issuer)
+                .describe_attachments(
+                    ctx,
+                    ExportAttachmentsRequest {
+                        issuer_schema_ids,
+                        accepted_kinds: request.supported_attachment_kinds.clone(),
+                    },
+                )
+                .await?;
+            attachments.extend(described.attachments);
+        }
+        Ok(PreviewRegistrationResponse {
+            credential_count: u32::try_from(credential_count).unwrap_or(u32::MAX),
+            attachments,
+        })
+    }
+
     async fn approve_registration(
         &self,
         ctx: &Context,

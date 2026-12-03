@@ -7,6 +7,9 @@ service IssuerService {
   rpc Describe(DescribeRequest) returns (DescribeResponse);
   // Data that must travel with these credentials to another authenticator.
   rpc ExportAttachments(ExportAttachmentsRequest) returns (ExportAttachmentsResponse);
+  // What ExportAttachments would send for the same request, without the
+  // data. Lets the user see what a transfer contains before approving it.
+  rpc DescribeAttachments(ExportAttachmentsRequest) returns (DescribeAttachmentsResponse);
   // Stores attachments received from another authenticator. Idempotent.
   rpc ImportAttachments(ImportAttachmentsRequest) returns (ImportAttachmentsResponse);
   // Files this kit wants included in the account backup.
@@ -33,6 +36,16 @@ message Attachment {
   string kind = 1;
   // Personal custody package with the device seal removed.
   bytes data = 2;
+}
+
+message DescribeAttachmentsResponse {
+  repeated AttachmentSummary attachments = 1;
+}
+message AttachmentSummary {
+  string kind = 1;
+  uint32 size_bytes = 2;
+  // True if the attachment holds images or templates of the user's body.
+  bool contains_biometric_data = 3;
 }
 
 message ImportAttachmentsRequest {

@@ -11,10 +11,11 @@ use kit_protocol::authenticator::v1::{
 };
 use kit_protocol::host::v1::{AttestRequest, AttestationServiceClient};
 use kit_protocol::issuer::v1::{
-    Attachment, BackupFile, DescribeRequest, DescribeResponse,
-    ExportAttachmentsRequest, ExportAttachmentsResponse, ExportBackupFilesRequest,
-    ExportBackupFilesResponse, ImportAttachmentsRequest, ImportAttachmentsResponse,
-    ImportStatus, IssuerService, IssuerServiceServer,
+    Attachment, AttachmentSummary, BackupFile, DescribeAttachmentsResponse,
+    DescribeRequest, DescribeResponse, ExportAttachmentsRequest,
+    ExportAttachmentsResponse, ExportBackupFilesRequest, ExportBackupFilesResponse,
+    ImportAttachmentsRequest, ImportAttachmentsResponse, ImportStatus, IssuerService,
+    IssuerServiceServer,
 };
 use kit_protocol::orb::v1::{
     BindRecoveryAgentRequest, BindRecoveryAgentResponse, EnrollRequest, EnrollResponse,
@@ -65,6 +66,25 @@ impl OrbKit {
 
     fn packages(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
         self.packages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The packages a transfer with this selection carries.
+    fn attachments_for(&self, request: &ExportAttachmentsRequest) -> Vec<Attachment> {
+        let wanted = request.issuer_schema_ids.contains(&PROOF_OF_HUMANITY)
+            && request
+                .accepted_kinds
+                .iter()
+                .any(|kind| kind == ATTACHMENT_KIND);
+        if !wanted {
+            return Vec::new();
+        }
+        self.packages()
+            .iter()
+            .map(|package| Attachment {
+                kind: ATTACHMENT_KIND.to_owned(),
+                data: package.clone(),
+            })
+            .collect()
     }
 
     /// Stores `package` unless an identical one is already held.
@@ -180,23 +200,26 @@ impl IssuerService for OrbKit {
         _ctx: &Context,
         request: ExportAttachmentsRequest,
     ) -> Result<ExportAttachmentsResponse, BusError> {
-        let wanted = request.issuer_schema_ids.contains(&PROOF_OF_HUMANITY)
-            && request
-                .accepted_kinds
-                .iter()
-                .any(|kind| kind == ATTACHMENT_KIND);
-        let attachments = if wanted {
-            self.packages()
-                .iter()
-                .map(|package| Attachment {
-                    kind: ATTACHMENT_KIND.to_owned(),
-                    data: package.clone(),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Ok(ExportAttachmentsResponse { attachments })
+        Ok(ExportAttachmentsResponse {
+            attachments: self.attachments_for(&request),
+        })
+    }
+
+    async fn describe_attachments(
+        &self,
+        _ctx: &Context,
+        request: ExportAttachmentsRequest,
+    ) -> Result<DescribeAttachmentsResponse, BusError> {
+        let attachments = self
+            .attachments_for(&request)
+            .into_iter()
+            .map(|attachment| AttachmentSummary {
+                kind: attachment.kind,
+                size_bytes: u32::try_from(attachment.data.len()).unwrap_or(u32::MAX),
+                contains_biometric_data: true,
+            })
+            .collect();
+        Ok(DescribeAttachmentsResponse { attachments })
     }
 
     async fn import_attachments(

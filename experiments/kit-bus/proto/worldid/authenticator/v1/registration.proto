@@ -1,8 +1,13 @@
 syntax = "proto3";
 package worldid.authenticator.v1;
 
+import "worldid/issuer/v1/issuer.proto";
+
 // Registering a new authenticator on the account (WIP-109). Called by the app.
 service RegistrationService {
+  // What ApproveRegistration would transfer for the same request. Sends
+  // nothing and changes nothing. Feeds the consent screen.
+  rpc PreviewRegistration(ApproveRegistrationRequest) returns (PreviewRegistrationResponse);
   // Approving side: collects the selected credentials and whatever their
   // issuers say must travel with them.
   rpc ApproveRegistration(ApproveRegistrationRequest) returns (ApproveRegistrationResponse);
@@ -17,6 +22,11 @@ message ApproveRegistrationRequest {
   // Attachment kinds the new authenticator said it can handle.
   repeated string supported_attachment_kinds = 2;
 }
+message PreviewRegistrationResponse {
+  uint32 credential_count = 1;
+  repeated worldid.issuer.v1.AttachmentSummary attachments = 2;
+}
+
 message ApproveRegistrationResponse {
   // Sealed response for the new authenticator. Opaque to the app, which only
   // forwards it to the bridge.

@@ -287,6 +287,37 @@ async fn registration_moves_the_selected_credential_and_its_package_to_a_new_dev
 }
 
 #[tokio::test]
+async fn registration_preview_lists_what_would_travel_without_the_data() {
+    let device = Device::new(Attestation::Works);
+    device.enroll_orb("signup-1").await.unwrap();
+
+    let preview = RegistrationServiceClient::new(device.app(), parties::AUTHENTICATOR)
+        .preview_registration(
+            &ctx(),
+            ApproveRegistrationRequest {
+                issuer_schema_ids: vec![issuer_schema_ids::PROOF_OF_HUMANITY],
+                supported_attachment_kinds: vec![kit_orb::ATTACHMENT_KIND.to_owned()],
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(preview.credential_count, 1);
+    let attachments: Vec<(&str, u32, bool)> = preview
+        .attachments
+        .iter()
+        .map(|summary| {
+            (
+                summary.kind.as_str(),
+                summary.size_bytes,
+                summary.contains_biometric_data,
+            )
+        })
+        .collect();
+    assert_eq!(attachments, [("poh_ad_v1", 25, true)]);
+}
+
+#[tokio::test]
 async fn registration_sends_no_package_of_a_kind_the_new_device_did_not_list() {
     let old_device = Device::new(Attestation::Works);
     let new_device = Device::new(Attestation::Works);

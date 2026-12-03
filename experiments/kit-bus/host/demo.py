@@ -103,17 +103,20 @@ async def main():
         ),
     )
 
+    selection = registration_pb2.ApproveRegistrationRequest(
+        issuer_schema_ids=[PROOF_OF_HUMANITY, PASSPORT],
+        supported_attachment_kinds=["poh_ad_v1"],
+    )
+    await app.flow(
+        "Register a new authenticator: preview for the consent screen",
+        lambda trace: app.registration.PreviewRegistration(selection, trace_id=trace),
+    )
+
     approved = None
 
     async def approve(trace):
         nonlocal approved
-        approved = await app.registration.ApproveRegistration(
-            registration_pb2.ApproveRegistrationRequest(
-                issuer_schema_ids=[PROOF_OF_HUMANITY, PASSPORT],
-                supported_attachment_kinds=["poh_ad_v1"],
-            ),
-            trace_id=trace,
-        )
+        approved = await app.registration.ApproveRegistration(selection, trace_id=trace)
         return f"sealed response of {len(approved.sealed_response)} B"
 
     await app.flow("Register a new authenticator: approve", approve)
