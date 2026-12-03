@@ -1283,7 +1283,7 @@ mod tests {
     const GET_RECOVERY_COUNTER_SELECTOR: &[u8] = b"3a51ad3d";
     const TEST_SEED: [u8; 32] = [1u8; 32];
 
-    async fn test_authenticator(
+    pub(super) async fn test_authenticator(
         server: &mut mockito::Server,
     ) -> (Authenticator, std::path::PathBuf) {
         use crate::storage::tests_utils::{temp_root_path, InMemoryStorageProvider};
