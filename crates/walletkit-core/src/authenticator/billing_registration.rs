@@ -223,6 +223,10 @@ pub(super) struct BillingRegistration {
     pub(super) witness: BillingWitness,
     /// Whether the request's single billing query (WIP-107 §4.6) registered the World ID, so the
     /// request cannot register it again.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only the Proof of Embedding Similarity reads it")
+    )]
     pub(super) spent_request: bool,
 }
 
