@@ -1,0 +1,23 @@
+[package]
+name = "kit-bundle"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lib]
+name = "kitbus"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kit-authenticator.workspace = true
+kit-backup.workspace = true
+kit-bus.workspace = true
+kit-nfc.workspace = true
+kit-orb.workspace = true
+kit-protocol.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+prost.workspace = true

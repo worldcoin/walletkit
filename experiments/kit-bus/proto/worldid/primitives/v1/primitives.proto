@@ -1,0 +1,7 @@
+syntax = "proto3";
+package worldid.primitives.v1;
+
+// 32 bytes, big-endian, below the field modulus. Receivers validate it.
+message FieldElement {
+  bytes value = 1;
+}

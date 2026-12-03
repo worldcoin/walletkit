@@ -1,0 +1,65 @@
+syntax = "proto3";
+package worldid.bus.v1;
+
+import "worldid/bus/v1/bus.proto";
+
+// Implemented by the router itself, at party "router".
+service RouterService {
+  // Declares services that run on the host side of the port. Accepted only
+  // from the host.
+  rpc RegisterServices(RegisterServicesRequest) returns (RegisterServicesResponse);
+  // Parties that serve a given service, e.g. every issuer kit.
+  rpc ListParties(ListPartiesRequest) returns (ListPartiesResponse);
+  // Requirements declared by kits that no registered service satisfies.
+  // The host calls this once after registering, before any flow runs.
+  rpc CheckReady(CheckReadyRequest) returns (CheckReadyResponse);
+  // Every request and response routed so far: who called whom, which
+  // method, how many bytes. No payloads.
+  rpc GetTrace(GetTraceRequest) returns (GetTraceResponse);
+}
+
+message ServiceRef {
+  string party = 1;
+  // "<package>.<Service>".
+  string service = 2;
+}
+
+message RegisterServicesRequest {
+  repeated ServiceRef services = 1;
+}
+message RegisterServicesResponse {}
+
+message ListPartiesRequest {
+  string service = 1;
+}
+message ListPartiesResponse {
+  repeated string parties = 1;
+}
+
+message CheckReadyRequest {}
+message CheckReadyResponse {
+  repeated MissingService missing = 1;
+}
+message MissingService {
+  string required_by = 1;
+  ServiceRef service = 2;
+}
+
+message GetTraceRequest {
+  bool clear = 1;
+}
+message GetTraceResponse {
+  repeated TraceEvent events = 1;
+}
+
+message TraceEvent {
+  bytes trace_id = 1;
+  string from = 2;
+  string to = 3;
+  string method = 4;
+  // False for the request, true for its response.
+  bool is_response = 5;
+  uint32 payload_bytes = 6;
+  // CODE_UNSPECIFIED unless this is a failed response.
+  Code error = 7;
+}

@@ -1,0 +1,13 @@
+syntax = "proto3";
+package worldid.authenticator.v1;
+
+// Whole-vault operations. Only the backup kit may call these.
+service VaultService {
+  rpc ExportVault(ExportVaultRequest) returns (ExportVaultResponse);
+}
+
+message ExportVaultRequest {}
+message ExportVaultResponse {
+  // Plaintext vault export. The caller seals it before it leaves the device.
+  bytes vault = 1;
+}

@@ -1,0 +1,10 @@
+[package]
+name = "kit-authenticator"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+kit-bus.workspace = true
+kit-protocol.workspace = true
+prost.workspace = true

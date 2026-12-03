@@ -1,0 +1,31 @@
+syntax = "proto3";
+package worldid.host.v1;
+
+// Platform capabilities. Run in native code, at party "host".
+
+// Proves a request comes from a genuine app on a genuine device.
+service AttestationService {
+  rpc Attest(AttestRequest) returns (AttestResponse);
+}
+
+// Hardware-backed sealing. Key material never crosses the bus.
+service KeystoreService {
+  rpc Seal(SealRequest) returns (SealResponse);
+}
+
+message AttestRequest {
+  // Digest of the backend request the token will accompany.
+  bytes request_digest = 1;
+}
+message AttestResponse {
+  string token = 1;
+}
+
+message SealRequest {
+  // Names the key to seal under, e.g. "backup".
+  string key_label = 1;
+  bytes plaintext = 2;
+}
+message SealResponse {
+  bytes sealed = 1;
+}

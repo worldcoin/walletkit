@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Runs a command with protoc and a Python that has the protobuf runtime.
+exec nix shell --impure --expr 'with import (builtins.getFlake "nixpkgs") {}; [ protobuf (python3.withPackages (ps: [ ps.protobuf ])) ]' --command "$@"

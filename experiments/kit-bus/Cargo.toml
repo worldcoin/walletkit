@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+publish = false
+version = "0.0.0"
+
+[workspace.dependencies]
+async-trait = "0.1"
+prost = "0.14"
+prost-build = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+kit-bus = { path = "crates/kit-bus" }
+kit-bus-codegen = { path = "crates/kit-bus-codegen" }
+kit-protocol = { path = "crates/kit-protocol" }
+kit-authenticator = { path = "crates/kit-authenticator" }
+kit-orb = { path = "crates/kit-orb" }
+kit-nfc = { path = "crates/kit-nfc" }
+kit-backup = { path = "crates/kit-backup" }

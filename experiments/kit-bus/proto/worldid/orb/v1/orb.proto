@@ -1,0 +1,24 @@
+syntax = "proto3";
+package worldid.orb.v1;
+
+// Proof of Humanity flows. Called by the app.
+service OrbService {
+  // After an Orb visit: fetch and verify the personal custody package, then
+  // obtain the credential and store it with the authenticator.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  // Registers the issuer as the account's recovery agent.
+  rpc BindRecoveryAgent(BindRecoveryAgentRequest) returns (BindRecoveryAgentResponse);
+}
+
+message EnrollRequest {
+  // Signup the Orb reported for this user.
+  string signup_id = 1;
+}
+message EnrollResponse {
+  uint64 credential_id = 1;
+  // Unix seconds.
+  uint64 expires_at = 2;
+}
+
+message BindRecoveryAgentRequest {}
+message BindRecoveryAgentResponse {}

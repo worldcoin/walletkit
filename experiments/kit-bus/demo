@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+# Builds the Rust bundle, generates the Python message classes, and runs the
+# flows with a Python host standing in for the native app.
+set -eu
+cd "$(dirname "$0")"
+exec ./dev sh -c '
+  cargo build --quiet -p kit-bundle &&
+  mkdir -p host/gen &&
+  protoc -Iproto --python_out=host/gen $(find proto -name "*.proto") &&
+  python3 host/demo.py
+'

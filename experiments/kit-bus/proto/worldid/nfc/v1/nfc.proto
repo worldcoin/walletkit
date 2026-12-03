@@ -1,0 +1,40 @@
+syntax = "proto3";
+package worldid.nfc.v1;
+
+// Document credential flows. Called by the app. Runs in Rust.
+service NfcService {
+  rpc EnrollDocument(EnrollDocumentRequest) returns (EnrollDocumentResponse);
+}
+
+// Reads the chip of an identity document. Runs in native code, because the
+// platform's NFC stack is only reachable from there.
+service ChipReaderService {
+  rpc ReadDocument(ReadDocumentRequest) returns (ReadDocumentResponse);
+}
+
+message EnrollDocumentRequest {
+  DocumentType document_type = 1;
+}
+message EnrollDocumentResponse {
+  uint64 credential_id = 1;
+}
+
+enum DocumentType {
+  DOCUMENT_TYPE_UNSPECIFIED = 0;
+  DOCUMENT_TYPE_PASSPORT = 1;
+  DOCUMENT_TYPE_MY_NUMBER_CARD = 2;
+}
+
+message ReadDocumentRequest {
+  DocumentType document_type = 1;
+}
+message ReadDocumentResponse {
+  // Signed data groups read from the chip (DG1, DG2, SOD), as read.
+  repeated DataGroup data_groups = 1;
+  // Chip's answer to the active authentication challenge.
+  bytes active_authentication_signature = 2;
+}
+message DataGroup {
+  string name = 1;
+  bytes data = 2;
+}

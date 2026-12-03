@@ -1,0 +1,19 @@
+syntax = "proto3";
+package worldid.backup.v1;
+
+// Account backup. Called by the app.
+service BackupService {
+  // Gathers the vault and every issuer kit's files, seals them and uploads
+  // the result.
+  rpc CreateBackup(CreateBackupRequest) returns (CreateBackupResponse);
+}
+
+message CreateBackupRequest {}
+message CreateBackupResponse {
+  repeated ManifestEntry manifest = 1;
+}
+message ManifestEntry {
+  string designator = 1;
+  string path = 2;
+  uint32 size_bytes = 3;
+}

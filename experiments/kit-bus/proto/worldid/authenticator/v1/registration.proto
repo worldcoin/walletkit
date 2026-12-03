@@ -1,0 +1,34 @@
+syntax = "proto3";
+package worldid.authenticator.v1;
+
+// Registering a new authenticator on the account (WIP-109). Called by the app.
+service RegistrationService {
+  // Approving side: collects the selected credentials and whatever their
+  // issuers say must travel with them.
+  rpc ApproveRegistration(ApproveRegistrationRequest) returns (ApproveRegistrationResponse);
+  // Requesting side: imports the vault and hands each attachment to the
+  // issuer kit that understands its kind.
+  rpc CompleteRegistration(CompleteRegistrationRequest) returns (CompleteRegistrationResponse);
+}
+
+message ApproveRegistrationRequest {
+  // Credentials the user chose to transfer.
+  repeated uint64 issuer_schema_ids = 1;
+  // Attachment kinds the new authenticator said it can handle.
+  repeated string supported_attachment_kinds = 2;
+}
+message ApproveRegistrationResponse {
+  // Sealed response for the new authenticator. Opaque to the app, which only
+  // forwards it to the bridge.
+  bytes sealed_response = 1;
+}
+
+message CompleteRegistrationRequest {
+  bytes sealed_response = 1;
+}
+message CompleteRegistrationResponse {
+  uint32 imported_credentials = 1;
+  uint32 imported_attachments = 2;
+  // Kinds no installed issuer kit accepted.
+  repeated string ignored_attachment_kinds = 3;
+}

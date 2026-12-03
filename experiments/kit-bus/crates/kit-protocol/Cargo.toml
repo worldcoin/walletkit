@@ -1,0 +1,12 @@
+[package]
+name = "kit-protocol"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+kit-bus.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+kit-bus-codegen.workspace = true

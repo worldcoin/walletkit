@@ -1,0 +1,63 @@
+syntax = "proto3";
+package worldid.issuer.v1;
+
+// What every issuer kit implements. Called by the authenticator and by the
+// backup kit, never by the app.
+service IssuerService {
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+  // Data that must travel with these credentials to another authenticator.
+  rpc ExportAttachments(ExportAttachmentsRequest) returns (ExportAttachmentsResponse);
+  // Stores attachments received from another authenticator. Idempotent.
+  rpc ImportAttachments(ImportAttachmentsRequest) returns (ImportAttachmentsResponse);
+  // Files this kit wants included in the account backup.
+  rpc ExportBackupFiles(ExportBackupFilesRequest) returns (ExportBackupFilesResponse);
+}
+
+message DescribeRequest {}
+message DescribeResponse {
+  repeated uint64 issuer_schema_ids = 1;
+  repeated string attachment_kinds = 2;
+}
+
+message ExportAttachmentsRequest {
+  repeated uint64 issuer_schema_ids = 1;
+  // Export nothing outside these kinds.
+  repeated string accepted_kinds = 2;
+}
+message ExportAttachmentsResponse {
+  repeated Attachment attachments = 1;
+}
+
+message Attachment {
+  // WIP-109 attachment kind, e.g. "poh_ad_v1".
+  string kind = 1;
+  // Personal custody package with the device seal removed.
+  bytes data = 2;
+}
+
+message ImportAttachmentsRequest {
+  repeated Attachment attachments = 1;
+}
+message ImportAttachmentsResponse {
+  // Same order and length as the request.
+  repeated ImportStatus statuses = 1;
+}
+enum ImportStatus {
+  IMPORT_STATUS_UNSPECIFIED = 0;
+  IMPORT_STATUS_STORED = 1;
+  IMPORT_STATUS_ALREADY_PRESENT = 2;
+  IMPORT_STATUS_UNSUPPORTED_KIND = 3;
+  IMPORT_STATUS_INVALID = 4;
+}
+
+message ExportBackupFilesRequest {}
+message ExportBackupFilesResponse {
+  repeated BackupFile files = 1;
+}
+message BackupFile {
+  // Backup manifest designator, e.g. "orb_pkg" or "document_pkg".
+  string designator = 1;
+  // Logical path inside the backup.
+  string path = 2;
+  bytes data = 3;
+}

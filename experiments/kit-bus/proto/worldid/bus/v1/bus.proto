@@ -1,0 +1,71 @@
+syntax = "proto3";
+package worldid.bus.v1;
+
+// One frame on the bus. The only type that crosses the boundary between the
+// Rust bundle and the host.
+message Envelope {
+  // Chosen by the requester, unique per requester. The response reuses it.
+  uint64 id = 1;
+  // Party that sent the frame. Set by the router; a value supplied by the
+  // sender is overwritten.
+  string from = 2;
+  // Party the frame is addressed to, e.g. "authenticator" or "issuer/orb".
+  string to = 3;
+  // 16 bytes. Copied unchanged into every nested request.
+  bytes trace_id = 4;
+
+  // 12 and 13 are held for progress events and cancellation.
+  reserved 12, 13;
+
+  oneof kind {
+    Request request = 10;
+    Response response = 11;
+  }
+}
+
+message Request {
+  // "<package>.<Service>/<Method>".
+  string method = 1;
+  // Serialized request message of that method.
+  bytes payload = 2;
+  // Required, greater than zero. A nested request never gets more than what
+  // is left of its parent's budget.
+  uint32 deadline_ms = 3;
+}
+
+message Response {
+  oneof result {
+    bytes payload = 1;
+    Error error = 2;
+  }
+}
+
+message Error {
+  Code code = 1;
+  // For logs. Never contains secrets, credentials or identity data.
+  string message = 2;
+  bool retryable = 3;
+  // Set when code is CODE_UPSTREAM.
+  Upstream upstream = 4;
+}
+
+// A failed call to a remote dependency.
+message Upstream {
+  string dependency = 1;
+  // 0 when no response was received.
+  uint32 http_status = 2;
+  uint32 attempts = 3;
+}
+
+enum Code {
+  CODE_UNSPECIFIED = 0;
+  CODE_INVALID_ARGUMENT = 1;
+  CODE_NOT_FOUND = 2;
+  CODE_PERMISSION_DENIED = 3;
+  CODE_FAILED_PRECONDITION = 4;
+  CODE_DEADLINE_EXCEEDED = 5;
+  CODE_UNAVAILABLE = 6;
+  CODE_UPSTREAM = 7;
+  CODE_UNIMPLEMENTED = 8;
+  CODE_INTERNAL = 9;
+}
