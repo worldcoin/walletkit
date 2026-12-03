@@ -12,7 +12,10 @@ use world_id_core::{
 };
 use world_id_flamingo::FlamingoToken;
 
-use super::{billing_registration::requested_credential, resolve_now, Authenticator};
+use super::{
+    billing_registration::{requested_credential, BillingRegistration},
+    resolve_now, Authenticator,
+};
 use crate::error::WalletKitError;
 use crate::flamingo::{
     EmbeddingSimilarityMatch, FlamingoDebugReport, FlamingoMatchRejection,
@@ -155,7 +158,7 @@ impl Authenticator {
 
         let billing = match billing_contract {
             Some(billing_contract) => {
-                self.billing_witness(proof_request, billing_contract, now)
+                self.billed_registration(proof_request, billing_contract, now)
                     .await?
             }
             None => None,
@@ -254,18 +257,24 @@ impl Authenticator {
     ///   resent with backoff, up to [`UNREGISTERED_RETRIES`] times.
     /// - `billing_nullifier_required`, or a registration that stays missing: the billed-RP
     ///   snapshot was stale or a reorg dropped the registration, so the World ID registers again,
-    ///   once, and resends.
+    ///   once, and resends. Only a request that has not registered the World ID yet can: its
+    ///   single billing query is spent once it has (WIP-107 §4.6).
     ///
     /// Any other result, including a failed capture, is returned for the app to handle.
     async fn match_billed(
         &self,
         exchange: &BilledExchange<'_>,
-        mut billing: Option<BillingWitness>,
+        billing: Option<BillingRegistration>,
     ) -> Result<(EmbeddingSimilarityMatch, Option<BillingWitness>), WalletKitError>
     {
         let rp_id = exchange.proof_request.0.rp_id;
         let mut delays = polling_backoff().build();
-        let mut recoveries = BillingRecoveries::default();
+        let mut recoveries = BillingRecoveries::new(
+            billing
+                .as_ref()
+                .is_some_and(|registration| registration.spent_request),
+        );
+        let mut billing = billing.map(|registration| registration.witness);
         loop {
             let billing_nullifier = billing
                 .as_ref()
@@ -336,20 +345,20 @@ impl Authenticator {
         }
     }
 
-    /// The billing witness for the request's RP, registering first if needed, or `None` if
+    /// The billing registration for the request's RP, registering first if needed, or `None` if
     /// `billing_contract` does not bill the RP.
-    async fn billing_witness(
+    async fn billed_registration(
         &self,
         proof_request: &ProofRequest,
         billing_contract: Address,
         now: u64,
-    ) -> Result<Option<BillingWitness>, WalletKitError> {
+    ) -> Result<Option<BillingRegistration>, WalletKitError> {
         let rp_id = proof_request.0.rp_id.into_inner();
         let billed = self.fetch_billed_rps(billing_contract, now).await?;
         if !billed.snapshot.is_billed(rp_id) {
             return Ok(None);
         }
-        self.ensure_billing_registration(proof_request, billing_contract, now)
+        self.billing_registration(proof_request, billing_contract, now)
             .await
             .map(Some)
     }
@@ -367,15 +376,22 @@ enum BillingRecovery {
 }
 
 /// The billing recoveries one exchange has taken.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct BillingRecoveries {
     /// Resends since the last registration.
     unregistered: u32,
-    /// Whether the World ID has already registered again in this exchange.
-    registered_again: bool,
+    /// Whether the request has spent its single billing query on a registration.
+    request_spent: bool,
 }
 
 impl BillingRecoveries {
+    const fn new(request_spent: bool) -> Self {
+        Self {
+            unregistered: 0,
+            request_spent,
+        }
+    }
+
     /// The recovery from `reason`, recorded as taken.
     const fn next(&mut self, reason: &FailureReason) -> BillingRecovery {
         let recovery = match reason {
@@ -386,7 +402,7 @@ impl BillingRecoveries {
             }
             FailureReason::BillingNullifierRequired
             | FailureReason::BillingUnregistered
-                if !self.registered_again =>
+                if !self.request_spent =>
             {
                 BillingRecovery::RegisterAgain
             }
@@ -395,7 +411,7 @@ impl BillingRecoveries {
         match recovery {
             BillingRecovery::Resend => self.unregistered += 1,
             BillingRecovery::RegisterAgain => {
-                self.registered_again = true;
+                self.request_spent = true;
                 self.unregistered = 0;
             }
             BillingRecovery::Stop => {}
@@ -411,9 +427,15 @@ mod tests {
     use super::{BillingRecoveries, BillingRecovery, UNREGISTERED_RETRIES};
 
     /// Replays the recoveries `match_billed` takes for a Verifier that rejects every request with
-    /// `reason`, returning them in order.
+    /// `reason`, starting from a request that has not registered, returning them in order.
     fn recoveries(reason: &FailureReason) -> Vec<BillingRecovery> {
-        let mut recoveries = BillingRecoveries::default();
+        recoveries_from(BillingRecoveries::new(false), reason)
+    }
+
+    fn recoveries_from(
+        mut recoveries: BillingRecoveries,
+        reason: &FailureReason,
+    ) -> Vec<BillingRecovery> {
         std::iter::from_fn(|| match recoveries.next(reason) {
             BillingRecovery::Stop => None,
             recovery => Some(recovery),
@@ -431,6 +453,23 @@ mod tests {
             [Resend, Resend, RegisterAgain, Resend, Resend],
             "at most six requests, with one registration"
         );
+    }
+
+    #[test]
+    fn never_registers_again_with_a_request_that_already_registered() {
+        assert_eq!(
+            recoveries_from(
+                BillingRecoveries::new(true),
+                &FailureReason::BillingUnregistered
+            ),
+            [BillingRecovery::Resend, BillingRecovery::Resend],
+            "registering again would reuse the request's nonce"
+        );
+        assert!(recoveries_from(
+            BillingRecoveries::new(true),
+            &FailureReason::BillingNullifierRequired
+        )
+        .is_empty());
     }
 
     #[test]
