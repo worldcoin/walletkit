@@ -50,6 +50,19 @@ impl Authenticator {
         billing_contract: Address,
         now: u64,
     ) -> Result<BillingWitness, WalletKitError> {
+        self.billing_registration(proof_request, billing_contract, now)
+            .await
+            .map(|registration| registration.witness)
+    }
+
+    /// [`Self::ensure_billing_registration`], reporting whether it spent the request's billing
+    /// query.
+    pub(super) async fn billing_registration(
+        &self,
+        proof_request: &ProofRequest,
+        billing_contract: Address,
+        now: u64,
+    ) -> Result<BillingRegistration, WalletKitError> {
         if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
             return Err(WalletKitError::InvalidInput {
                 attribute: "proof_type".to_string(),
@@ -65,7 +78,10 @@ impl Authenticator {
                 self.store
                     .get_billing_witness(scope, request.oprf_key_id, now)?
             {
-                return Ok(witness);
+                return Ok(BillingRegistration {
+                    witness,
+                    spent_request: false,
+                });
             }
         }
 
@@ -106,7 +122,10 @@ impl Authenticator {
                     &witness,
                     now,
                 )?;
-                Ok(witness)
+                Ok(BillingRegistration {
+                    witness,
+                    spent_request: true,
+                })
             }
             Outcome::CapacityExhausted => Err(WalletKitError::BillingCapacityExhausted),
         }
@@ -197,6 +216,14 @@ impl Authenticator {
         }
         Err(timed_out())
     }
+}
+
+/// A billing witness and how it was obtained.
+pub(super) struct BillingRegistration {
+    pub(super) witness: BillingWitness,
+    /// Whether the request's single billing query (WIP-107 §4.6) registered the World ID, so the
+    /// request cannot register it again.
+    pub(super) spent_request: bool,
 }
 
 /// How a registration attempt for one period ended.
