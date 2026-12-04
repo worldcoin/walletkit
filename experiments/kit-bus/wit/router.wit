@@ -1,0 +1,49 @@
+package worldid:kit-bus@0.1.0;
+
+/// Implemented by the router itself, at party "router".
+interface router {
+    use primitives.{party, trace-id};
+    use bus.{bus-error, code};
+
+    record service-ref {
+        party: party,
+        /// Qualified interface name, e.g. "worldid:kit-bus/chip-reader".
+        service: string,
+    }
+
+    record missing-service {
+        required-by: party,
+        service: service-ref,
+    }
+
+    enum trace-direction {
+        request,
+        response,
+    }
+
+    record trace-event {
+        trace-id: trace-id,
+        sender: party,
+        recipient: party,
+        method: string,
+        direction: trace-direction,
+        payload-bytes: u32,
+        /// Present only on a failed response.
+        error: option<code>,
+    }
+
+    /// Declares services that run on the host side of the port. Accepted only
+    /// from the host.
+    register-services: func(services: list<service-ref>) -> result<_, bus-error>;
+
+    /// Parties that serve a given interface, e.g. every issuer kit.
+    list-parties: func(service: string) -> result<list<party>, bus-error>;
+
+    /// Requirements declared by kits that no registered service satisfies.
+    /// The host calls this once after registering, before any flow runs.
+    check-ready: func() -> result<list<missing-service>, bus-error>;
+
+    /// Every request and response routed so far: who called whom, which
+    /// method, how many bytes. No payloads.
+    get-trace: func(clear: bool) -> result<list<trace-event>, bus-error>;
+}

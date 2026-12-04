@@ -1,0 +1,64 @@
+package worldid:kit-bus@0.1.0;
+
+/// What every issuer kit implements. Called by the authenticator and by the
+/// backup kit, never by the app.
+interface issuer {
+    use primitives.{issuer-schema-id};
+    use bus.{bus-error};
+
+    record issuer-description {
+        issuer-schema-ids: list<issuer-schema-id>,
+        attachment-kinds: list<string>,
+    }
+
+    record attachment-query {
+        issuer-schema-ids: list<issuer-schema-id>,
+        /// Export nothing outside these kinds.
+        accepted-kinds: list<string>,
+    }
+
+    record attachment {
+        /// WIP-109 attachment kind, e.g. "poh_ad_v1".
+        kind: string,
+        /// Personal custody package with the device seal removed.
+        data: list<u8>,
+    }
+
+    record attachment-summary {
+        kind: string,
+        size-bytes: u32,
+        /// True if the attachment holds images or templates of the user's body.
+        contains-biometric-data: bool,
+    }
+
+    enum import-status {
+        stored,
+        already-present,
+        unsupported-kind,
+        invalid,
+    }
+
+    record backup-file {
+        /// Backup manifest designator, e.g. "orb_pkg" or "document_pkg".
+        designator: string,
+        /// Logical path inside the backup.
+        path: string,
+        data: list<u8>,
+    }
+
+    describe: func() -> result<issuer-description, bus-error>;
+
+    /// Data that must travel with these credentials to another authenticator.
+    export-attachments: func(query: attachment-query) -> result<list<attachment>, bus-error>;
+
+    /// What `export-attachments` would send for the same query, without the
+    /// data. Lets the user see what a transfer contains before approving it.
+    describe-attachments: func(query: attachment-query) -> result<list<attachment-summary>, bus-error>;
+
+    /// Stores attachments received from another authenticator. Idempotent.
+    /// Returned statuses match the order and length of `attachments`.
+    import-attachments: func(attachments: list<attachment>) -> result<list<import-status>, bus-error>;
+
+    /// Files this kit wants included in the account backup.
+    export-backup-files: func() -> result<list<backup-file>, bus-error>;
+}

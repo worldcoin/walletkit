@@ -1,0 +1,35 @@
+package worldid:kit-bus@0.1.0;
+
+/// Document credential flows. Called by the app. Runs in Rust.
+interface nfc {
+    use primitives.{credential-id};
+    use bus.{bus-error};
+
+    enum document-type {
+        passport,
+        my-number-card,
+    }
+
+    enroll-document: func(document-type: document-type) -> result<credential-id, bus-error>;
+}
+
+/// Reads the chip of an identity document. Runs in native code, because the
+/// platform's NFC stack is only reachable from there.
+interface chip-reader {
+    use bus.{bus-error};
+    use nfc.{document-type};
+
+    record data-group {
+        name: string,
+        data: list<u8>,
+    }
+
+    record chip-read {
+        /// Signed data groups read from the chip (DG1, DG2, SOD), as read.
+        data-groups: list<data-group>,
+        /// Chip's answer to the active authentication challenge.
+        active-authentication-signature: list<u8>,
+    }
+
+    read-document: func(document-type: document-type) -> result<chip-read, bus-error>;
+}

@@ -1,0 +1,71 @@
+package worldid:kit-bus@0.1.0;
+
+/// Bus wire framing and transport errors.
+///
+/// `envelope` is the only type that crosses the boundary between the Rust
+/// bundle and the host.
+interface bus {
+    use primitives.{party, trace-id};
+
+    /// One frame on the bus.
+    record envelope {
+        /// Chosen by the requester, unique per requester. The response reuses it.
+        id: u64,
+        /// Party that sent the frame. Set by the router; any sender-supplied
+        /// value is overwritten.
+        sender: party,
+        /// Party the frame is addressed to, e.g. "authenticator" or "issuer/orb".
+        recipient: party,
+        /// Copied unchanged into every nested request.
+        trace-id: trace-id,
+        kind: frame-kind,
+    }
+
+    /// Future variants (`event`, `cancel`) can be added for progress streams
+    /// and cooperative cancellation.
+    variant frame-kind {
+        request(request),
+        response(response),
+    }
+
+    record request {
+        /// Fully qualified method name, e.g. "worldid:kit-bus/issuer.export-attachments".
+        method: string,
+        /// Serialized request payload for that method.
+        payload: list<u8>,
+        /// Required, greater than zero. A nested request never gets more than
+        /// what is left of its parent's budget.
+        deadline-ms: u32,
+    }
+
+    type response = result<list<u8>, bus-error>;
+
+    record bus-error {
+        code: code,
+        /// For logs. Never contains secrets, credentials, or identity data.
+        message: string,
+        retryable: bool,
+        /// Present when `code` is `upstream`.
+        upstream: option<upstream-error>,
+    }
+
+    /// Details of a failed call to a remote dependency.
+    record upstream-error {
+        dependency: string,
+        /// None when no HTTP response was received.
+        http-status: option<u16>,
+        attempts: u32,
+    }
+
+    enum code {
+        invalid-argument,
+        not-found,
+        permission-denied,
+        failed-precondition,
+        deadline-exceeded,
+        unavailable,
+        upstream,
+        unimplemented,
+        internal,
+    }
+}

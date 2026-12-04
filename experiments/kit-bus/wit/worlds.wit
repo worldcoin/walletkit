@@ -1,0 +1,67 @@
+package worldid:kit-bus@0.1.0;
+
+/// System topology: each world declares what a party imports (requires from the
+/// bus) and exports (serves on the bus).
+///
+/// A bindings generator can derive both `bus.register(...)` / `bus.require(...)`
+/// wiring and per-party call allowlists directly from these worlds.
+
+/// The authenticator core (holds the account's keys and credential vault).
+world authenticator {
+    import issuer;
+
+    export credentials;
+    export recovery-signing;
+    export registration;
+    export vault;
+}
+
+/// Proof of Humanity issuer kit (runs in Rust).
+world orb-kit {
+    import attestation;
+    import credentials;
+    import recovery-signing;
+
+    export orb;
+    export issuer;
+}
+
+/// Document issuer kit, Rust half (orchestration and credential issuance).
+world nfc-kit {
+    import chip-reader;
+    import attestation;
+    import credentials;
+
+    export nfc;
+    export issuer;
+}
+
+/// Document issuer kit, native half (Swift / Kotlin chip reading).
+world nfc-native {
+    export chip-reader;
+}
+
+/// Account backup kit (runs in Rust).
+world backup-kit {
+    import vault;
+    import issuer;
+    import keystore;
+    import router;
+
+    export backup;
+}
+
+/// Platform capabilities implemented in native code, at party "host".
+world host {
+    export attestation;
+    export keystore;
+}
+
+/// The mobile or web app party.
+world app {
+    import orb;
+    import nfc;
+    import registration;
+    import backup;
+    import router;
+}

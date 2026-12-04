@@ -1,0 +1,16 @@
+package worldid:kit-bus@0.1.0;
+
+/// Account backup. Called by the app.
+interface backup {
+    use bus.{bus-error};
+
+    record manifest-entry {
+        designator: string,
+        path: string,
+        size-bytes: u32,
+    }
+
+    /// Gathers the vault and every issuer kit's files, seals them and uploads
+    /// the result.
+    create-backup: func() -> result<list<manifest-entry>, bus-error>;
+}

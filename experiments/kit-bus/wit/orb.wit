@@ -1,0 +1,19 @@
+package worldid:kit-bus@0.1.0;
+
+/// Proof of Humanity flows. Called by the app.
+interface orb {
+    use primitives.{credential-id, unix-seconds};
+    use bus.{bus-error};
+
+    record enrolled-credential {
+        credential-id: credential-id,
+        expires-at: unix-seconds,
+    }
+
+    /// After an Orb visit: fetch and verify the personal custody package, then
+    /// obtain the credential and store it with the authenticator.
+    enroll: func(signup-id: string) -> result<enrolled-credential, bus-error>;
+
+    /// Registers the issuer as the account's recovery agent.
+    bind-recovery-agent: func() -> result<_, bus-error>;
+}

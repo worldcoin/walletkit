@@ -1,0 +1,23 @@
+package worldid:kit-bus@0.1.0;
+
+/// Shared domain primitives used across kit interfaces.
+interface primitives {
+    /// 32 bytes, big-endian, below the field modulus. Receivers validate it.
+    /// Note: WIT has no fixed-size array type, so length is enforced at the boundary.
+    type field-element = list<u8>;
+
+    /// Identifies an issuer credential schema (e.g. Proof of Humanity, Passport).
+    type issuer-schema-id = u64;
+
+    /// Local identifier assigned by the authenticator when a credential is stored.
+    type credential-id = u64;
+
+    /// Unix timestamp in seconds.
+    type unix-seconds = u64;
+
+    /// Party address on the bus, e.g. "authenticator", "issuer/orb", "host", "app".
+    type party = string;
+
+    /// 16-byte trace identifier copied unchanged into every nested request.
+    type trace-id = list<u8>;
+}

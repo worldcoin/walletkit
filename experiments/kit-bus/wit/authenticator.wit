@@ -1,0 +1,91 @@
+package worldid:kit-bus@0.1.0;
+
+/// What the authenticator offers to issuer kits. Every method checks the
+/// calling party: a kit can only use the issuer schema ids bound to it.
+interface credentials {
+    use primitives.{credential-id, field-element, issuer-schema-id, unix-seconds};
+    use bus.{bus-error};
+
+    record blinded-subject {
+        /// Blinded subject the issuer puts into the credential.
+        sub: field-element,
+        blinding-factor: field-element,
+    }
+
+    record new-credential {
+        issuer-schema-id: issuer-schema-id,
+        /// Issuer-signed credential in its existing serialization. Never re-encoded.
+        credential: list<u8>,
+        blinding-factor: field-element,
+        expires-at: unix-seconds,
+    }
+
+    record credential-record {
+        credential-id: credential-id,
+        issuer-schema-id: issuer-schema-id,
+        expires-at: unix-seconds,
+    }
+
+    generate-credential-sub: func(issuer-schema-id: issuer-schema-id) -> result<blinded-subject, bus-error>;
+    store-credential: func(credential: new-credential) -> result<credential-id, bus-error>;
+    list-credentials: func(issuer-schema-id: issuer-schema-id) -> result<list<credential-record>, bus-error>;
+}
+
+/// Privileged on-chain signing capability.
+///
+/// Split out from `credentials` so only worlds that explicitly import it
+/// (currently `orb-kit`) declare access to the on-chain key.
+interface recovery-signing {
+    use bus.{bus-error};
+
+    /// Signs with the on-chain key, which reveals the account's leaf index to
+    /// whoever verifies it. Only the Proof of Humanity issuer may call this.
+    sign-recovery-agent-challenge: func(challenge: list<u8>) -> result<list<u8>, bus-error>;
+}
+
+/// Registering a new authenticator on the account (WIP-109). Called by the app.
+interface registration {
+    use primitives.{issuer-schema-id};
+    use bus.{bus-error};
+    use issuer.{attachment-summary};
+
+    record registration-selection {
+        /// Credentials the user chose to transfer.
+        issuer-schema-ids: list<issuer-schema-id>,
+        /// Attachment kinds the new authenticator said it can handle.
+        supported-attachment-kinds: list<string>,
+    }
+
+    record registration-preview {
+        credential-count: u32,
+        attachments: list<attachment-summary>,
+    }
+
+    record registration-result {
+        imported-credentials: u32,
+        imported-attachments: u32,
+        /// Kinds no installed issuer kit accepted.
+        ignored-attachment-kinds: list<string>,
+    }
+
+    /// What `approve-registration` would transfer for the same selection.
+    /// Sends nothing and changes nothing. Feeds the consent screen.
+    preview-registration: func(selection: registration-selection) -> result<registration-preview, bus-error>;
+
+    /// Approving side: collects the selected credentials and whatever their
+    /// issuers say must travel with them. Returns a sealed response opaque to
+    /// the app, which only forwards it to the bridge.
+    approve-registration: func(selection: registration-selection) -> result<list<u8>, bus-error>;
+
+    /// Requesting side: imports the vault and hands each attachment to the
+    /// issuer kit that understands its kind.
+    complete-registration: func(sealed-response: list<u8>) -> result<registration-result, bus-error>;
+}
+
+/// Whole-vault operations. Only the backup kit imports this interface.
+interface vault {
+    use bus.{bus-error};
+
+    /// Plaintext vault export. The caller seals it before it leaves the device.
+    export-vault: func() -> result<list<u8>, bus-error>;
+}

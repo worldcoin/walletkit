@@ -1,0 +1,19 @@
+package worldid:kit-bus@0.1.0;
+
+/// Platform capabilities. Run in native code, at party "host".
+
+/// Proves a request comes from a genuine app on a genuine device.
+interface attestation {
+    use bus.{bus-error};
+
+    /// Returns an attestation token bound to the digest of the backend request.
+    attest: func(request-digest: list<u8>) -> result<string, bus-error>;
+}
+
+/// Hardware-backed sealing. Key material never crosses the bus.
+interface keystore {
+    use bus.{bus-error};
+
+    /// Seals `plaintext` under the hardware key named by `key-label` (e.g. "backup").
+    seal: func(key-label: string, plaintext: list<u8>) -> result<list<u8>, bus-error>;
+}
