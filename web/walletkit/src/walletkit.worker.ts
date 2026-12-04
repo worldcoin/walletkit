@@ -29,6 +29,8 @@ const INTERNAL = new Set([
   "start",
   "initializePersistentStorage",
   "runPoseGuardEnrollment",
+  "startProverThreads",
+  "runProverThread",
 ]);
 
 const isClass = (value: unknown): value is RustClass =>
@@ -223,11 +225,42 @@ function rejectPoseGuardCapture(
   capture?.reject(reason);
 }
 
+/** Exported only by the threaded build (`dist/threaded`). */
+const startProverThreads = wasmExports.startProverThreads as
+  | ((available: number) => Promise<void>)
+  | undefined;
+
 async function initialize(wasmUrl: string): Promise<void> {
   if (initialized) throw new Error("WalletKit is already initialized");
+  if (startProverThreads) {
+    if (!globalThis.crossOriginIsolated)
+      throw new Error(
+        "The threaded WalletKit build needs a cross-origin isolated page (COOP and COEP headers)",
+      );
+    copySharedWebSocketSends();
+  }
   await init({ module_or_path: new URL(wasmUrl) });
+  await startProverThreads?.(navigator.hardwareConcurrency);
   await installPersistentStorage();
   initialized = true;
+}
+
+/**
+ * `WebSocket.send` rejects views of shared memory, and the OPRF and selfie enrollment
+ * clients send bytes straight from the module's memory. The threaded build copies them.
+ */
+function copySharedWebSocketSends(): void {
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    const shared =
+      ArrayBuffer.isView(data) && data.buffer instanceof SharedArrayBuffer;
+    send.call(
+      this,
+      shared
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+        : data,
+    );
+  };
 }
 
 /**

@@ -6,9 +6,12 @@ see [How the browser package works](architecture.md).
 
 ## Before you begin
 
-- Install Nix. The `wasm` devshell pins the Rust toolchain, the `wasm-bindgen`
-  CLI, Binaryen, and Bun. Without Nix, you can run the devshell in Docker with
+- Install Nix. The `wasm` devshell pins the Rust toolchain, the nightly for the
+  [threaded build](architecture.md#threaded-build), the `wasm-bindgen` CLI,
+  Binaryen, and Bun. Without Nix, you can run the devshell in Docker with
   `nix/docker.sh`; for details, see [Nix development environments](https://github.com/worldcoin/walletkit/blob/main/nix/README.md).
+  Outside the devshell, the build runs the nightly through rustup: install the
+  toolchain that `rust-toolchain-threads.toml` names, with `rust-src`.
 - To run the browser tests, install Google Chrome on the machine that runs them.
   Playwright drives the installed Chrome (the `chrome` channel), not its bundled
   Chromium, and neither the devshell nor the Docker wrapper provides Chrome.

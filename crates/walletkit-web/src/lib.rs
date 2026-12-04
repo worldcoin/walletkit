@@ -19,6 +19,8 @@ mod error;
 mod js;
 mod records;
 mod storage;
+#[cfg(feature = "threads")]
+mod threads;
 mod values;
 
 use std::sync::Arc;

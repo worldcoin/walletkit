@@ -153,6 +153,22 @@ opens. The storage design has these parts:
    copies the module and its declarations into `dist/generated`.
 
 The module embeds the proving keys uncompressed (the `embed-zkeys` feature), which
-is why it is about 40 MB and why the browser needs no `CachingZkArtifacts`.
+is why it is about 45 MB and why the browser needs no `CachingZkArtifacts`.
+
+### Threaded build
+
+The build repeats the first three steps for `dist/threaded` with the crate's
+`threads` feature. It uses the nightly pinned in `rust-toolchain-threads.toml` to
+rebuild the standard library with atomics (`-Zbuild-std`), and links a module that
+imports shared memory. SQLite's C code is compiled with atomics too.
+
+The worker joins a Rayon pool as its first thread, and starts the other threads as
+helper workers that instantiate the module on the same memory
+([`threads.rs`](https://github.com/worldcoin/walletkit/blob/main/crates/walletkit-web/src/threads.rs)
+and `threads.js`). The pool has up to 10 threads, and the helpers must start within
+10 seconds. Because the helpers import the wasm-bindgen glue too, the threaded
+worker keeps the glue and its snippets as separate files in `dist/threaded/generated`
+instead of bundling them. `WebSocket.send` rejects views of shared memory, so the
+threaded worker copies them before sending.
 
 For the build commands, see [Develop the browser package](development.md).
