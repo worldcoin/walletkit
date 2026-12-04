@@ -23,8 +23,8 @@ writeFileSync(
   declarations.replace(/^\s*\[Symbol\.dispose\]\(\): void;\n/gm, ""),
 );
 
-// The threaded worker imports its glue at runtime, because the pool's helper workers
-// import the same module, so the glue and its snippets ship unbundled beside the WASM.
+// The threaded worker is bundled from the same source with its glue left external, so
+// it imports the threaded glue at runtime: it ships unbundled beside the WASM.
 cpSync(
   new URL("../src/generated-threaded/", import.meta.url),
   new URL("../dist/threaded/generated/", import.meta.url),

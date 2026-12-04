@@ -12,6 +12,11 @@ import type {
   WorkerMessage,
 } from "./protocol";
 import { clearBytes } from "./protocol";
+import {
+  isProverThread,
+  serveAsProverThread,
+  startProverThreadHelpers,
+} from "./prover-threads";
 
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<Request | PoseGuardReply>) => void) | null;
@@ -72,7 +77,12 @@ let poseGuard: WorkerPoseGuardAttempt | undefined;
 // and race the worker's shared state.
 let queue = Promise.resolve();
 
-scope.onmessage = ({ data }) => {
+// The threaded build starts its prover threads from this same script.
+if (isProverThread())
+  serveAsProverThread(init, wasmExports.runProverThread as () => void);
+else scope.onmessage = handleMessage;
+
+function handleMessage({ data }: MessageEvent<Request | PoseGuardReply>) {
   if (data.op === "poseGuardImages" || data.op === "cancelPoseGuard") {
     handlePoseGuardReply(data);
     return;
@@ -132,7 +142,7 @@ scope.onmessage = ({ data }) => {
       }
     }
   });
-};
+}
 
 async function perform(
   request: Request,
@@ -140,7 +150,7 @@ async function perform(
 ): Promise<unknown> {
   switch (request.op) {
     case "initialize":
-      return initialize(request.wasmUrl);
+      return initialize(request.wasmUrl, request.crashChannel);
     case "call":
       return call(request.target, request.args);
     case "enrollPoseGuard":
@@ -227,10 +237,20 @@ function rejectPoseGuardCapture(
 
 /** Exported only by the threaded build (`dist/threaded`). */
 const startProverThreads = wasmExports.startProverThreads as
-  | ((available: number) => Promise<void>)
+  | ((
+      available: number,
+      startHelpers: (
+        module: WebAssembly.Module,
+        memory: WebAssembly.Memory,
+        count: number,
+      ) => Promise<void>,
+    ) => Promise<void>)
   | undefined;
 
-async function initialize(wasmUrl: string): Promise<void> {
+async function initialize(
+  wasmUrl: string,
+  crashChannel: string,
+): Promise<void> {
   if (initialized) throw new Error("WalletKit is already initialized");
   if (startProverThreads) {
     if (!globalThis.crossOriginIsolated)
@@ -240,7 +260,11 @@ async function initialize(wasmUrl: string): Promise<void> {
     copySharedWebSocketSends();
   }
   await init({ module_or_path: new URL(wasmUrl) });
-  await startProverThreads?.(navigator.hardwareConcurrency);
+  await startProverThreads?.(
+    navigator.hardwareConcurrency,
+    (module, memory, count) =>
+      startProverThreadHelpers({ module, memory, crashChannel }, count),
+  );
   await installPersistentStorage();
   initialized = true;
 }

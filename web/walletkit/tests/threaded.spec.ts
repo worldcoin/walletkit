@@ -1,10 +1,12 @@
-import { expect, test, type Page, type Worker } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { ISOLATED_ORIGIN, THREADED } from "./builds";
 
-test("the threaded build starts its pool, serves calls and storage, and stops its helpers on close", async ({
+const THREADED_GLUE = "/threaded/generated/walletkit.js";
+
+test("the threaded build starts its pool, serves calls and storage, and stops its threads on close", async ({
   page,
 }) => {
-  const helpers = trackHelpers(page);
+  const threads = trackThreads(page);
   await open(page, ISOLATED_ORIGIN);
   const result = await page.evaluate(async (urls) => {
     const wallet = await (window as any).initializeWalletKit(urls);
@@ -46,58 +48,86 @@ test("the threaded build starts its pool, serves calls and storage, and stops it
   expect(result.crossOriginIsolated).toBe(true);
   // The worker is the pool's first thread; the pool has at most 10.
   await expect
-    .poll(() => helpers.started)
-    .toBe(Math.min(Math.max(result.cores, 1), 10) - 1);
+    .poll(() => threads.started)
+    .toBe(Math.min(Math.max(result.cores, 1), 10));
   expect(result.address).toMatch(/^0x[0-9a-f]{40}$/i);
   expect(result.wrongKey).toBe("StorageError");
   expect(result.startProverThreads).toMatch(/^Unknown /);
   expect(result.runProverThread).toMatch(/^Unknown /);
-  await expect.poll(() => helpers.stopped).toBe(helpers.started);
+  await expect.poll(() => threads.stopped).toBe(threads.started);
 });
 
 test("the threaded build rejects a page that is not cross-origin isolated", async ({
   page,
 }) => {
-  const helpers = trackHelpers(page);
+  const threads = trackThreads(page);
   await open(page);
-  const result = await page.evaluate(
-    async (urls) => ({
-      crossOriginIsolated,
-      error: await (window as any).initializeWalletKit(urls).then(
-        (wallet: any) => {
-          wallet.terminate();
-          return "initialized";
-        },
-        (e: Error) => e.message,
-      ),
-    }),
-    THREADED,
-  );
-  expect(result.crossOriginIsolated).toBe(false);
-  expect(result.error).toContain(
+  expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
+  expect(await initializeThreaded(page)).toContain(
     "The threaded WalletKit build needs a cross-origin isolated page",
   );
-  expect(helpers.started).toBe(0);
+  await expect.poll(() => threads.stopped).toBe(1);
+  expect(threads.started).toBe(1);
 });
 
-// Hosts fall back to the default build when the threaded one rejects, on the same page.
-test("the default build also runs on a cross-origin isolated page", async ({
+test("the threaded build rejects and stops its threads when a helper fails to load", async ({
   page,
 }) => {
+  const threads = trackThreads(page);
+  await routeHelpers(page, (route) => route.abort());
   await open(page, ISOLATED_ORIGIN);
-  const result = await page.evaluate(async () => {
-    const wallet = await (window as any).initializeWalletKit();
-    try {
-      return {
-        crossOriginIsolated,
-        identity: await wallet.recoveryDataFromSeed(new Uint8Array(32).fill(1)),
-      };
-    } finally {
-      await wallet.close();
-    }
+  expect(await initializeThreaded(page)).toContain(
+    "A prover thread failed to load",
+  );
+  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectDefaultBuildToRun(page);
+});
+
+test("the threaded build rejects and stops its threads when helpers do not start in time", async ({
+  page,
+}) => {
+  const threads = trackThreads(page);
+  // A helper whose glue never finishes loading neither reports ready nor fails.
+  await routeHelpers(page, async (route) => {
+    const response = await route.fetch();
+    const glue = await response.text();
+    await route.fulfill({
+      response,
+      body: `await new Promise(() => {});\n${glue}`,
+    });
   });
-  expect(result.crossOriginIsolated).toBe(true);
-  expect(result.identity.authenticatorAddress).toMatch(/^0x[0-9a-f]{40}$/i);
+  await open(page, ISOLATED_ORIGIN);
+  expect(await initializeThreaded(page)).toContain(
+    "Prover threads did not start within 10000 ms",
+  );
+  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectDefaultBuildToRun(page);
+});
+
+test("a crashed prover thread stops WalletKit instead of leaving it blocked", async ({
+  page,
+}) => {
+  const threads = trackThreads(page);
+  // Helpers trap as a panic would, right after reporting ready, while the worker
+  // blocks in Rayon waiting for them to take their threads. Only the page can see it.
+  let trapping = 0;
+  await page.route(`**${THREADED_GLUE}`, async (route) => {
+    const response = await route.fetch();
+    const glue = await response.text();
+    const body = glue.replace(
+      "export function runProverThread() {",
+      '$&\n    throw new WebAssembly.RuntimeError("unreachable");',
+    );
+    if (body !== glue) trapping++;
+    await route.fulfill({ response, body });
+  });
+  await open(page, ISOLATED_ORIGIN);
+  expect(await initializeThreaded(page)).toBe(
+    "WalletKit crashed and must be reinitialized: a prover thread crashed",
+  );
+  expect(trapping).toBeGreaterThan(0);
+  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectDefaultBuildToRun(page);
 });
 
 async function open(page: Page, origin = "") {
@@ -105,13 +135,60 @@ async function open(page: Page, origin = "") {
   await page.waitForFunction(() => "initializeWalletKit" in window);
 }
 
-// Counts the pool's helper workers, which `threads.js` starts from its own URL.
-function trackHelpers(page: Page) {
-  const helpers = { started: 0, stopped: 0 };
-  page.on("worker", (worker: Worker) => {
-    if (!worker.url().endsWith("/src/threads.js")) return;
-    helpers.started++;
-    worker.on("close", () => helpers.stopped++);
+/** Initializes the threaded build, which should fail, and returns why. */
+function initializeThreaded(page: Page): Promise<string> {
+  return page.evaluate(
+    (urls) =>
+      (window as any).initializeWalletKit(urls).then(
+        (wallet: any) => {
+          wallet.terminate();
+          return "initialized";
+        },
+        (e: Error) => e.message,
+      ),
+    THREADED,
+  );
+}
+
+// Hosts fall back to the default build when the threaded one rejects, on the same page.
+async function expectDefaultBuildToRun(page: Page) {
+  const address = await page.evaluate(async () => {
+    const wallet = await (window as any).initializeWalletKit();
+    try {
+      const identity = await wallet.recoveryDataFromSeed(
+        new Uint8Array(32).fill(1),
+      );
+      return identity.authenticatorAddress;
+    } finally {
+      await wallet.close();
+    }
   });
-  return helpers;
+  expect(address).toMatch(/^0x[0-9a-f]{40}$/i);
+}
+
+/**
+ * Serves the threaded glue to the worker, and hands each helper's import of it to
+ * `helper`. The worker imports it first: it starts the helpers once it has
+ * instantiated the module. Playwright can't route a worker's own script.
+ */
+async function routeHelpers(
+  page: Page,
+  helper: (route: Route) => Promise<void>,
+) {
+  let requests = 0;
+  await page.route(`**${THREADED_GLUE}`, (route) =>
+    requests++ === 0 ? route.continue() : helper(route),
+  );
+}
+
+// Counts the threaded build's workers: the WalletKit worker, then the helpers it starts
+// from the same script.
+function trackThreads(page: Page) {
+  const threads = { started: 0, stopped: 0 };
+  page.on("worker", (worker) => {
+    if (!worker.url().endsWith(THREADED.workerUrl)) return;
+    threads.started++;
+    worker.on("close", () => threads.stopped++);
+  });
+  return threads;
 }

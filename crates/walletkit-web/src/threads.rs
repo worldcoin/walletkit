@@ -1,8 +1,9 @@
 //! Rayon thread pool of the threaded browser build (the `threads` feature).
 //!
-//! The `WalletKit` worker joins the pool as its first thread. `threads.js` starts the
-//! other threads as helper workers, which instantiate this module on the same shared
-//! memory and each run one Rayon thread handed over by [`start_prover_threads`].
+//! The `WalletKit` worker joins the pool as its first thread and starts the other
+//! threads as helper workers (`web/walletkit/src/prover-threads.ts`). Each helper
+//! instantiates this module on the same shared memory and runs one Rayon thread handed
+//! over by [`start_prover_threads`].
 
 #[cfg(not(target_feature = "atomics"))]
 compile_error!(
@@ -14,7 +15,7 @@ use std::{
     sync::{mpsc, Mutex, OnceLock},
 };
 
-use js_sys::{Error, JsString, Promise};
+use js_sys::{Error, Function, Promise};
 use rayon::{ThreadBuilder, ThreadPoolBuilder};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -25,55 +26,37 @@ use crate::js;
 /// faster in browser benchmarks.
 const MAX_THREADS: usize = 10;
 
-/// How long the helper workers get to load and instantiate the module.
-const STARTUP_TIMEOUT_MS: u32 = 10_000;
-
 /// Hands each helper worker its Rayon thread. Set once, when the pool starts.
 static HELPER_THREADS: OnceLock<Mutex<mpsc::Receiver<ThreadBuilder>>> = OnceLock::new();
 
-#[wasm_bindgen(module = "/src/threads.js")]
-extern "C" {
-    #[wasm_bindgen(js_name = startHelpers)]
-    fn start_helpers(
-        glue_url: &JsString,
-        module: &JsValue,
-        memory: &JsValue,
-        count: usize,
-        timeout_ms: u32,
-    ) -> Promise;
-}
-
-#[wasm_bindgen]
-extern "C" {
-    /// The URL of the wasm-bindgen glue module, which the helper workers import.
-    #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
-    static GLUE_URL: JsString;
-}
-
 /// Starts the prover's Rayon pool with up to `available` threads, counting the calling
-/// worker, and resolves once every helper worker runs.
+/// worker. `start_helpers` starts the other threads as helper workers on this module and
+/// its memory, and resolves once each of them waits in [`run_prover_thread`]. The pool is
+/// built only then, because building it waits until every thread runs.
 ///
 /// # Errors
-/// Rejects if the pool was already started, or if a helper worker fails to start within
-/// the startup deadline. The helper workers already started are then terminated.
+/// Rejects if the pool was already started, or if `start_helpers` rejects.
 #[wasm_bindgen(js_name = startProverThreads, unchecked_return_type = "Promise<void>")]
-pub fn start_prover_threads(available: usize) -> Promise {
+pub fn start_prover_threads(
+    available: usize,
+    #[wasm_bindgen(
+        unchecked_param_type = "(module: WebAssembly.Module, memory: WebAssembly.Memory, count: number) => Promise<void>"
+    )]
+    start_helpers: Function,
+) -> Promise {
     js::promise(async move {
         let threads = available.clamp(1, MAX_THREADS);
         let (sender, receiver) = mpsc::sync_channel(threads - 1);
         if HELPER_THREADS.set(Mutex::new(receiver)).is_err() {
             return Err(Error::new("The prover thread pool was already started").into());
         }
-        let started = GLUE_URL.with(|glue_url| {
-            start_helpers(
-                glue_url,
-                &wasm_bindgen::module(),
-                &wasm_bindgen::memory(),
-                threads - 1,
-                STARTUP_TIMEOUT_MS,
-            )
-        });
-        JsFuture::from(started).await?;
+        let started = start_helpers.call3(
+            &JsValue::NULL,
+            &wasm_bindgen::module(),
+            &wasm_bindgen::memory(),
+            &JsValue::from(threads - 1),
+        )?;
+        JsFuture::from(Promise::resolve(&started)).await?;
         ThreadPoolBuilder::new()
             .num_threads(threads)
             .use_current_thread()

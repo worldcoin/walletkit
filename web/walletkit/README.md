@@ -256,8 +256,8 @@ const walletkit = await initializeWalletKit({
 ```
 
 Initialization rejects on a page that isn't cross-origin isolated, and when the
-helper workers don't start within 10 seconds. In both cases, initialize the default
-build instead.
+helper workers fail to start or don't start within 10 seconds. In both cases,
+initialize the default build instead.
 
 ## Browser limitations
 
