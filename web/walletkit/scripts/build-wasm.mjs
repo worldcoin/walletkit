@@ -47,14 +47,18 @@ if (installed !== expected) {
   );
 }
 
+// The `browser` profile in the root Cargo.toml optimizes the prover for speed.
+const profile = "browser";
+const target = "wasm32-unknown-unknown";
 run("cargo", [
   "build",
   "-p",
   "walletkit-web",
-  "--release",
+  "--profile",
+  profile,
   "--locked",
   "--target",
-  "wasm32-unknown-unknown",
+  target,
 ]);
 
 const { target_directory: targetDir } = JSON.parse(
@@ -67,7 +71,7 @@ const { target_directory: targetDir } = JSON.parse(
 
 rmSync(outDir, { force: true, recursive: true });
 run("wasm-bindgen", [
-  join(targetDir, "wasm32-unknown-unknown/release/walletkit_web.wasm"),
+  join(targetDir, target, profile, "walletkit_web.wasm"),
   "--target",
   "web",
   "--omit-default-module-path",

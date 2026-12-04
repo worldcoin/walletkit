@@ -140,8 +140,10 @@ opens. The storage design has these parts:
 
 `bun run build` in `web/walletkit` produces the published `dist` directory:
 
-1. `cargo build` compiles the `walletkit-web` crate for `wasm32-unknown-unknown` in
-   release mode.
+1. `cargo build` compiles the `walletkit-web` crate for `wasm32-unknown-unknown`
+   with the `browser` profile from the root `Cargo.toml`. It inherits the
+   size-optimized release profile and compiles the proving dependencies with
+   `opt-level = 3`, because proofs run in the browser worker.
 1. The `wasm-bindgen` CLI generates the JavaScript glue and TypeScript declarations
    with `--target web`. The CLI version must match the `wasm-bindgen` crate in
    `Cargo.lock`; the build checks this.
