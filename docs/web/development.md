@@ -52,6 +52,9 @@ nix develop .#wasm --command bun run --cwd web/walletkit test:browser
 The tests are in [`web/walletkit/tests`](https://github.com/worldcoin/walletkit/tree/main/web/walletkit/tests):
 
 - `browser.spec.ts` drives the built package in a page.
+- `threaded.spec.ts` drives the [threaded build](architecture.md#threaded-build).
+  Playwright serves the fixture twice: on port 4173, and on port 4174 with the
+  COOP and COEP headers of cross-origin isolation.
 - `types/consumer.ts` checks the public TypeScript API at compile time. To check
   that an invalid call doesn't compile, mark it with `// @ts-expect-error`.
 
