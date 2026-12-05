@@ -51,6 +51,17 @@ const classes = Object.values(wasmExports).filter(isClass);
 const callable = (name: string) =>
   !name.startsWith("_") && name !== "free" && name !== "constructor";
 
+/** The module's functions that the page may call, by name. */
+const functions = new Map(
+  Object.entries(wasmExports).filter(
+    (entry): entry is [string, (...args: unknown[]) => unknown] =>
+      callable(entry[0]) &&
+      !INTERNAL.has(entry[0]) &&
+      typeof entry[1] === "function" &&
+      !isClass(entry[1]),
+  ),
+);
+
 /** Live Rust objects, addressed by the page through opaque handles. */
 const objects = new Map<Handle, RustObject>();
 let nextHandle = 0;
@@ -335,15 +346,8 @@ async function call(target: Target, encodedArgs: unknown[]): Promise<unknown> {
 /** Calls only functions and methods the Rust module exports. */
 function invoke(target: Target, args: unknown[]): unknown {
   if ("function" in target) {
-    const fn = wasmExports[target.function];
-    if (
-      !Object.hasOwn(wasmExports, target.function) ||
-      !callable(target.function) ||
-      INTERNAL.has(target.function) ||
-      typeof fn !== "function" ||
-      isClass(fn)
-    )
-      throw new Error(`Unknown function: ${target.function}`);
+    const fn = functions.get(target.function);
+    if (!fn) throw new Error(`Unknown function: ${target.function}`);
     return fn(...args);
   }
   if ("class" in target) {

@@ -480,6 +480,9 @@ test("the worker only dispatches functions and methods the module exports", asyn
             wrap: await call({ class: "FieldElement", static: "__wrap" }, [1]),
             internal: await call({ function: "initializePersistentStorage" }),
             startFn: await call({ function: "start" }),
+            initFn: await call({ function: "default" }),
+            classAsFn: await call({ function: "FieldElement" }),
+            inheritedFn: await call({ function: "hasOwnProperty" }),
             unknownClass: await call({ class: "toString", static: "call" }),
             stillAlive: (await call({ handle, method: "toHexString" })).ok,
           };
@@ -496,6 +499,9 @@ test("the worker only dispatches functions and methods the module exports", asyn
       result.wrap,
       result.internal,
       result.startFn,
+      result.initFn,
+      result.classAsFn,
+      result.inheritedFn,
       result.unknownClass,
     ]) {
       expect(rejected.ok).toBe(false);
