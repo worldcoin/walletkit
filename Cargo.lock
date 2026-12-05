@@ -9386,6 +9386,7 @@ name = "walletkit-web"
 version = "0.33.1"
 dependencies = [
  "js-sys",
+ "rayon",
  "ruint-uniffi",
  "selfie-enrollment-api-types",
  "selfie-enrollment-client",

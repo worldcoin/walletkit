@@ -12,6 +12,12 @@ import type {
   WorkerMessage,
 } from "./protocol";
 import { clearBytes } from "./protocol";
+import { holdLivenessLock } from "./liveness";
+import {
+  isProverThread,
+  serveAsProverThread,
+  startProverThreadHelpers,
+} from "./prover-threads";
 
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<Request | PoseGuardReply>) => void) | null;
@@ -29,6 +35,8 @@ const INTERNAL = new Set([
   "start",
   "initializePersistentStorage",
   "runPoseGuardEnrollment",
+  "startProverThreads",
+  "runProverThread",
 ]);
 
 const isClass = (value: unknown): value is RustClass =>
@@ -44,12 +52,23 @@ const classes = Object.values(wasmExports).filter(isClass);
 const callable = (name: string) =>
   !name.startsWith("_") && name !== "free" && name !== "constructor";
 
+/** The module's functions that the page may call, by name. */
+const functions = new Map(
+  Object.entries(wasmExports).filter(
+    (entry): entry is [string, (...args: unknown[]) => unknown] =>
+      callable(entry[0]) &&
+      !INTERNAL.has(entry[0]) &&
+      typeof entry[1] === "function" &&
+      !isClass(entry[1]),
+  ),
+);
+
 /** Live Rust objects, addressed by the page through opaque handles. */
 const objects = new Map<Handle, RustObject>();
 let nextHandle = 0;
 
 let initialized = false;
-// A Rust panic traps the module and leaves its memory in an unknown state.
+// Set once an error cuts through running Rust code; see `isFatal`.
 let crashed: Error | undefined;
 
 interface WorkerPoseGuardAttempt {
@@ -70,7 +89,12 @@ let poseGuard: WorkerPoseGuardAttempt | undefined;
 // and race the worker's shared state.
 let queue = Promise.resolve();
 
-scope.onmessage = ({ data }) => {
+// The threaded build starts its prover threads from this same script.
+if (isProverThread())
+  serveAsProverThread(init, wasmExports.runProverThread as () => void);
+else scope.onmessage = handleMessage;
+
+function handleMessage({ data }: MessageEvent<Request | PoseGuardReply>) {
   if (data.op === "poseGuardImages" || data.op === "cancelPoseGuard") {
     handlePoseGuardReply(data);
     return;
@@ -108,7 +132,7 @@ scope.onmessage = ({ data }) => {
       const result = await perform(data, attempt);
       scope.postMessage({ id: data.id, ok: true, result });
     } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) {
+      if (isFatal(error)) {
         crashed = new Error(
           `WalletKit crashed and must be reinitialized: ${error.message}`,
         );
@@ -130,7 +154,7 @@ scope.onmessage = ({ data }) => {
       }
     }
   });
-};
+}
 
 async function perform(
   request: Request,
@@ -138,7 +162,7 @@ async function perform(
 ): Promise<unknown> {
   switch (request.op) {
     case "initialize":
-      return initialize(request.wasmUrl);
+      return initialize(request.wasmUrl, request.crashChannel);
     case "call":
       return call(request.target, request.args);
     case "enrollPoseGuard":
@@ -150,6 +174,20 @@ async function perform(
     case "close":
       return close();
   }
+}
+
+/**
+ * Whether `error` cut through running Rust code: a panic traps as a `RuntimeError`, and
+ * a stack overflow throws a `RangeError`, or an `InternalError` in Firefox. No Rust
+ * destructor runs then, so the module's state is unknown: a lock it held stays held,
+ * and in the threaded build the next attempt to take it waits forever.
+ */
+function isFatal(error: unknown): error is Error {
+  return (
+    error instanceof WebAssembly.RuntimeError ||
+    error instanceof RangeError ||
+    (error instanceof Error && error.name === "InternalError")
+  );
 }
 
 function enrollPoseGuard(
@@ -223,11 +261,57 @@ function rejectPoseGuardCapture(
   capture?.reject(reason);
 }
 
-async function initialize(wasmUrl: string): Promise<void> {
+/** Exported only by the threaded build (`dist/threaded`). */
+const startProverThreads = wasmExports.startProverThreads as
+  | ((
+      available: number,
+      startHelpers: (
+        module: WebAssembly.Module,
+        memory: WebAssembly.Memory,
+        count: number,
+      ) => Promise<void>,
+    ) => Promise<void>)
+  | undefined;
+
+async function initialize(
+  wasmUrl: string,
+  crashChannel: string,
+): Promise<void> {
   if (initialized) throw new Error("WalletKit is already initialized");
+  await holdLivenessLock(crashChannel);
+  if (startProverThreads) {
+    if (!globalThis.crossOriginIsolated)
+      throw new Error(
+        "The threaded WalletKit build needs a cross-origin isolated page (COOP and COEP headers)",
+      );
+    copySharedWebSocketSends();
+  }
   await init({ module_or_path: new URL(wasmUrl) });
+  await startProverThreads?.(
+    navigator.hardwareConcurrency,
+    (module, memory, count) =>
+      startProverThreadHelpers({ module, memory, crashChannel }, count),
+  );
   await installPersistentStorage();
   initialized = true;
+}
+
+/**
+ * `WebSocket.send` rejects views of shared memory, and the OPRF and selfie enrollment
+ * clients send bytes straight from the module's memory. The threaded build copies them.
+ */
+function copySharedWebSocketSends(): void {
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    const shared =
+      ArrayBuffer.isView(data) && data.buffer instanceof SharedArrayBuffer;
+    send.call(
+      this,
+      shared
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+        : data,
+    );
+  };
 }
 
 /**
@@ -278,15 +362,8 @@ async function call(target: Target, encodedArgs: unknown[]): Promise<unknown> {
 /** Calls only functions and methods the Rust module exports. */
 function invoke(target: Target, args: unknown[]): unknown {
   if ("function" in target) {
-    const fn = wasmExports[target.function];
-    if (
-      !Object.hasOwn(wasmExports, target.function) ||
-      !callable(target.function) ||
-      INTERNAL.has(target.function) ||
-      typeof fn !== "function" ||
-      isClass(fn)
-    )
-      throw new Error(`Unknown function: ${target.function}`);
+    const fn = functions.get(target.function);
+    if (!fn) throw new Error(`Unknown function: ${target.function}`);
     return fn(...args);
   }
   if ("class" in target) {

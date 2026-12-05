@@ -1,6 +1,7 @@
 { pkgs }:
 let
   rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  threadsToolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain-threads.toml;
   llvm = pkgs.llvmPackages;
   wasmBindgenCli = pkgs.rustPlatform.buildRustPackage rec {
     pname = "wasm-bindgen-cli";
@@ -41,6 +42,10 @@ pkgs.mkShell {
   # pkg-config finds one. Build scripts then fail to load it on runners without liblzma.so.5
   # (ubuntu-latest 26.04). Always build lzma-sys's bundled copy statically instead.
   LZMA_API_STATIC = "1";
+
+  # The threaded browser build runs this nightly's cargo and rustc. It stays off PATH,
+  # so every other build keeps the stable toolchain.
+  WALLETKIT_THREADS_TOOLCHAIN = "${threadsToolchain}/bin";
 
   shellHook = ''
     echo "WalletKit wasm dev shell"
