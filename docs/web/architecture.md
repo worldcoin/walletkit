@@ -97,9 +97,12 @@ fields; the worker appends `detail` to the message before sending it to the page
 Every message and detail passes through `sanitize_hex_secrets`. Argument
 validation throws a `TypeError`.
 
-A Rust panic traps the WASM module and leaves its memory in an unknown state. The
-worker detects the resulting `WebAssembly.RuntimeError`, marks itself crashed, and
-flags the error response as fatal. The page client, the `WorkerClient` class in
+A Rust panic traps the WASM module as a `WebAssembly.RuntimeError`, and a stack
+overflow throws a `RangeError`, or an `InternalError` in Firefox, through running Rust
+code. No Rust destructor runs in either case, so the module's state is unknown: a lock
+that was held stays held, and in the threaded build the next attempt to take it waits
+forever. The worker detects these errors, marks itself crashed, and flags the error
+response as fatal. The page client, the `WorkerClient` class in
 `index.ts` that owns the worker and its pending requests, then stops: it rejects
 pending and later calls, and `isStopped()` returns `true`. A worker `error` or
 `messageerror` event stops the client the same way.

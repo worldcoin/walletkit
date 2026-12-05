@@ -68,7 +68,7 @@ const objects = new Map<Handle, RustObject>();
 let nextHandle = 0;
 
 let initialized = false;
-// A Rust panic traps the module and leaves its memory in an unknown state.
+// Set once an error cuts through running Rust code; see `isFatal`.
 let crashed: Error | undefined;
 
 interface WorkerPoseGuardAttempt {
@@ -132,7 +132,7 @@ function handleMessage({ data }: MessageEvent<Request | PoseGuardReply>) {
       const result = await perform(data, attempt);
       scope.postMessage({ id: data.id, ok: true, result });
     } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) {
+      if (isFatal(error)) {
         crashed = new Error(
           `WalletKit crashed and must be reinitialized: ${error.message}`,
         );
@@ -174,6 +174,20 @@ async function perform(
     case "close":
       return close();
   }
+}
+
+/**
+ * Whether `error` cut through running Rust code: a panic traps as a `RuntimeError`, and
+ * a stack overflow throws a `RangeError`, or an `InternalError` in Firefox. No Rust
+ * destructor runs then, so the module's state is unknown: a lock it held stays held,
+ * and in the threaded build the next attempt to take it waits forever.
+ */
+function isFatal(error: unknown): error is Error {
+  return (
+    error instanceof WebAssembly.RuntimeError ||
+    error instanceof RangeError ||
+    (error instanceof Error && error.name === "InternalError")
+  );
 }
 
 function enrollPoseGuard(
