@@ -119,12 +119,6 @@ requests each lock, and the browser grants the request when the worker stops,
 blocked or not. Unless the client stopped the workers itself, it then stops as it
 does for a crash.
 
-A worker that is alive but stuck, as in a deadlock, still holds its lock. While a
-request is pending, the client pings the worker every 10 seconds, and the worker
-answers outside the request queue. If the worker answers nothing for 2 minutes, the
-client stops as it does for a crash. Only synchronous Rust code, such as a proof,
-keeps the worker from answering, and a proof takes seconds at most.
-
 The workspace release profile sets `panic = "abort"`, so a panic on iOS or Android
 ends the app process. Code shared with those platforms must return errors instead
 of panicking.

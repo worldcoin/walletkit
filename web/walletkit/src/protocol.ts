@@ -53,9 +53,6 @@ export type Request = { id: number } & (
   | { op: "close" }
 );
 
-/** Asks a busy worker whether it still responds; answered outside the RPC queue. */
-export type Ping = { op: "ping" };
-
 /** Continuations for a running enrollment, handled outside the RPC queue. */
 export type PoseGuardReply = { id: number } & (
   | { op: "poseGuardImages"; images: PoseGuardImages }
@@ -71,9 +68,11 @@ export type Response = { id: number } & (
     }
 );
 
-export type WorkerEvent =
-  | { id: number; event: "poseGuardCaptureRequested"; prompt: PoseGuardPrompt }
-  | { event: "pong" };
+export type WorkerEvent = {
+  id: number;
+  event: "poseGuardCaptureRequested";
+  prompt: PoseGuardPrompt;
+};
 
 export type WorkerMessage = Response | WorkerEvent;
 

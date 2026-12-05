@@ -3,7 +3,6 @@ import type { PoseGuardCapture, Rpc, WalletKit } from "./remote";
 import { isRecord, PROVER_THREAD_CRASHED } from "./protocol";
 import type {
   Handle,
-  Ping,
   PoseGuardReply,
   Request,
   Response,
@@ -74,15 +73,6 @@ export interface InitializeOptions {
 /** How long `close()` waits for the worker before terminating it. */
 const CLOSE_TIMEOUT_MS = 5000;
 
-/**
- * How long a worker with a pending request may answer nothing before the client stops
- * it as stuck. Only synchronous Rust code, such as a proof, keeps a worker from
- * answering, and a proof takes seconds at most.
- */
-const UNRESPONSIVE_TIMEOUT_MS = 2 * 60_000;
-/** How often the client pings a worker with a pending request. */
-const PING_INTERVAL_MS = 10_000;
-
 // Match MAX_SUB_BYTES in crates/walletkit-web/src/enrollment.rs.
 const MAX_SUB_BYTES = 66;
 
@@ -116,18 +106,11 @@ class WorkerClient implements Rpc {
   private readonly crashes = new BroadcastChannel(this.crashChannel);
   /** Aborts the requests for liveness locks once the client stops the workers itself. */
   private readonly unwatch = new AbortController();
-  /** When the worker last sent a message, by `performance.now()`. */
-  private lastHeard = 0;
-  private pinger?: ReturnType<typeof setInterval>;
 
   /** @internal Use initializeWalletKit(). */
   constructor(private readonly worker: Worker) {
-    worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
-      this.lastHeard = performance.now();
-      if (!("event" in data)) this.handleResponse(data);
-      else if (data.event === "poseGuardCaptureRequested")
-        this.handleEvent(data);
-    };
+    worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) =>
+      "event" in data ? this.handleEvent(data) : this.handleResponse(data);
     worker.onerror = (event) =>
       this.stop(new Error(event.message || "WalletKit worker failed"));
     worker.onmessageerror = () =>
@@ -180,7 +163,6 @@ class WorkerClient implements Rpc {
     const { id } = message;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.watchResponsiveness();
       try {
         this.worker.postMessage(message, transfer);
       } catch (error) {
@@ -381,33 +363,7 @@ class WorkerClient implements Rpc {
     }
   }
 
-  /**
-   * While a request is pending, pings the worker, and stops the client once the worker
-   * has answered nothing for {@link UNRESPONSIVE_TIMEOUT_MS}.
-   */
-  private watchResponsiveness() {
-    if (this.pinger !== undefined) return;
-    this.lastHeard = performance.now();
-    this.pinger = setInterval(() => {
-      if (this.pending.size === 0) {
-        clearInterval(this.pinger);
-        this.pinger = undefined;
-      } else if (performance.now() - this.lastHeard > UNRESPONSIVE_TIMEOUT_MS) {
-        this.stop(
-          new Error(
-            `WalletKit didn't respond for ${UNRESPONSIVE_TIMEOUT_MS / 60_000} minutes and must be reinitialized`,
-          ),
-        );
-      } else {
-        this.worker.postMessage({ op: "ping" } satisfies Ping);
-      }
-    }, PING_INTERVAL_MS);
-  }
-
-  private handleEvent({
-    id,
-    prompt,
-  }: Extract<WorkerEvent, { event: "poseGuardCaptureRequested" }>) {
+  private handleEvent({ id, prompt }: WorkerEvent) {
     const attempt = this.poseGuard;
     if (attempt?.id !== id || attempt.cancellation || !this.pending.has(id))
       return;
@@ -447,7 +403,6 @@ class WorkerClient implements Rpc {
       this.stopReason = reason;
     }
     this.unwatch.abort();
-    clearInterval(this.pinger);
     this.worker.terminate();
     this.crashes.close();
     for (const pending of this.pending.values()) pending.reject(reason);

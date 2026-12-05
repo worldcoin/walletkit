@@ -196,8 +196,7 @@ WalletKit reports failures in these ways:
   whose `code` is `PersistentStorage`.
 - A crash in WalletKit's Rust code stops the instance, and every later call
   rejects. So does the browser stopping one of WalletKit's workers, for example when
-  it runs out of memory, and a worker that answers nothing for 2 minutes while a
-  call is pending. To recover, initialize a new instance.
+  it runs out of memory. To recover, initialize a new instance.
 
 WalletKit logs its own warnings and errors to the worker's console. To redact hex
 secrets from your own messages before you log them, call
