@@ -39,6 +39,9 @@ test("the threaded build starts its pool, serves calls and storage, and stops it
         wrongKey,
         startProverThreads: await unknown("startProverThreads"),
         runProverThread: await unknown("runProverThread"),
+        livenessLocks: ((await navigator.locks.query()).held ?? []).filter(
+          (lock) => lock.name?.startsWith("walletkit-crash-"),
+        ).length,
       };
     } finally {
       await wallet.close();
@@ -46,15 +49,16 @@ test("the threaded build starts its pool, serves calls and storage, and stops it
   }, THREADED);
 
   expect(result.crossOriginIsolated).toBe(true);
-  // The worker is the pool's first thread; the pool has at most 10.
-  await expect
-    .poll(() => threads.started)
-    .toBe(Math.min(Math.max(result.cores, 1), 10));
+  // The worker is the pool's first thread; the pool has at most 10. Each holds a
+  // liveness lock while it runs.
+  const poolSize = Math.min(Math.max(result.cores, 1), 10);
+  await expect.poll(() => threads.started).toBe(poolSize);
+  expect(result.livenessLocks).toBe(poolSize);
   expect(result.address).toMatch(/^0x[0-9a-f]{40}$/i);
   expect(result.wrongKey).toBe("StorageError");
   expect(result.startProverThreads).toMatch(/^Unknown /);
   expect(result.runProverThread).toMatch(/^Unknown /);
-  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectThreadsStopped(page, threads);
 });
 
 test("the threaded build rejects a page that is not cross-origin isolated", async ({
@@ -66,7 +70,7 @@ test("the threaded build rejects a page that is not cross-origin isolated", asyn
   expect(await initializeThreaded(page)).toContain(
     "The threaded WalletKit build needs a cross-origin isolated page",
   );
-  await expect.poll(() => threads.stopped).toBe(1);
+  await expectThreadsStopped(page, threads);
   expect(threads.started).toBe(1);
 });
 
@@ -79,7 +83,7 @@ test("the threaded build rejects and stops its threads when a helper fails to lo
   expect(await initializeThreaded(page)).toContain(
     "A prover thread failed to load",
   );
-  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectThreadsStopped(page, threads);
   await expectDefaultBuildToRun(page);
 });
 
@@ -100,7 +104,7 @@ test("the threaded build rejects and stops its threads when helpers do not start
   expect(await initializeThreaded(page)).toContain(
     "Prover threads did not start within 10000 ms",
   );
-  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectThreadsStopped(page, threads);
   await expectDefaultBuildToRun(page);
 });
 
@@ -123,7 +127,7 @@ test("the threaded build reports why it failed to start when only some helpers s
   expect(await initializeThreaded(page)).toContain(
     "A prover thread failed to load",
   );
-  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectThreadsStopped(page, threads);
   await expectDefaultBuildToRun(page);
 });
 
@@ -145,7 +149,7 @@ for (const thrown of ["WebAssembly.RuntimeError", "RangeError"]) {
       "WalletKit crashed and must be reinitialized: a prover thread crashed",
     );
     expect(patched.workers).toBeGreaterThan(0);
-    await expect.poll(() => threads.stopped).toBe(threads.started);
+    await expectThreadsStopped(page, threads);
     await expectDefaultBuildToRun(page);
   });
 
@@ -181,7 +185,7 @@ for (const thrown of ["WebAssembly.RuntimeError", "RangeError"]) {
     // Only a fatal error stops the instance; later calls then fail with it.
     expect(result.stopped).toBe(true);
     expect(result.later).toBe(result.failed);
-    await expect.poll(() => threads.stopped).toBe(threads.started);
+    await expectThreadsStopped(page, threads);
   });
 }
 
@@ -201,7 +205,7 @@ test("a prover thread that stops without a word stops WalletKit at once", async 
     "WalletKit crashed and must be reinitialized: one of its workers stopped",
   );
   expect(patched.workers).toBeGreaterThan(0);
-  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectThreadsStopped(page, threads);
   await expectDefaultBuildToRun(page);
 });
 
@@ -280,11 +284,34 @@ async function routeHelpers(
 // Counts the threaded build's workers: the WalletKit worker, then the helpers it starts
 // from the same script.
 function trackThreads(page: Page) {
-  const threads = { started: 0, stopped: 0 };
+  const threads = { started: 0, helpersStopped: 0 };
   page.on("worker", (worker) => {
     if (!worker.url().endsWith(THREADED.workerUrl)) return;
-    threads.started++;
-    worker.on("close", () => threads.stopped++);
+    if (threads.started++ > 0)
+      worker.on("close", () => threads.helpersStopped++);
   });
   return threads;
 }
+
+/**
+ * Waits until the instance has stopped every worker it started. Chrome sometimes keeps
+ * the WalletKit worker's DevTools target, whose end Playwright reports as `close`, until
+ * the page closes, after the worker is gone. So that worker's stop is read from the
+ * liveness lock it takes first, which the browser releases once the worker's context is
+ * destroyed.
+ */
+async function expectThreadsStopped(
+  page: Page,
+  threads: ReturnType<typeof trackThreads>,
+) {
+  await expect.poll(() => threads.helpersStopped).toBe(threads.started - 1);
+  await expect.poll(() => heldLivenessLocks(page)).toBe(0);
+}
+
+const heldLivenessLocks = (page: Page) =>
+  page.evaluate(
+    async () =>
+      ((await navigator.locks.query()).held ?? []).filter((lock) =>
+        lock.name?.startsWith("walletkit-crash-"),
+      ).length,
+  );
