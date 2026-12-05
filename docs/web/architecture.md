@@ -104,11 +104,13 @@ flags the error response as fatal. The page client, the `WorkerClient` class in
 pending and later calls, and `isStopped()` returns `true`. A worker `error` or
 `messageerror` event stops the client the same way.
 
-In the threaded build, a panic can also trap a helper worker. The worker can't
-report it, because it is blocked in Rayon while the proof waits for that helper.
+In the threaded build, a helper worker can also fail after it reports ready: a panic
+traps it, or another exception, such as a stack overflow, escapes its Rayon thread.
+The worker can't report it, because it is blocked in Rayon waiting for that helper.
 Instead, the helper posts a fixed message on a `BroadcastChannel` that the client
 opens for each instance, and the client stops the same way. The message carries no
-panic text, which can contain secrets.
+error text, which can contain secrets. The worker cancels its helpers' `error`
+events, so a helper's error never reaches the page directly.
 
 The workspace release profile sets `panic = "abort"`, so a panic on iOS or Android
 ends the app process. Code shared with those platforms must return errors instead
@@ -173,9 +175,9 @@ helper workers from its own script
 ([`threads.rs`](https://github.com/worldcoin/walletkit/blob/main/crates/walletkit-web/src/threads.rs)
 and `prover-threads.ts`). Each helper instantiates the module on the same memory,
 reports that it is ready, and runs one Rayon thread. The pool has up to 10 threads.
-Initialization rejects if a helper fails to load or instantiate the module, or if
-the helpers don't all start within 10 seconds. The client then terminates the
-worker, which stops its helpers too.
+Initialization rejects if a helper fails to load or instantiate the module, once
+every helper has started or failed, or if the helpers don't all start within 10
+seconds. The client then terminates the worker, which stops its helpers too.
 
 The threaded worker is bundled from the same source as the default one, but with its
 import of the wasm-bindgen glue left external, so it loads the threaded glue from

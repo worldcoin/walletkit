@@ -74,20 +74,26 @@ pub fn start_prover_threads(
 }
 
 /// Runs one Rayon thread of the pool. Each helper worker calls it once it has
-/// instantiated the module, and it only returns if the pool fails to start.
+/// instantiated the module. It returns at once if the pool failed to start, which
+/// [`start_prover_threads`] reports, and otherwise doesn't return.
 ///
 /// # Errors
-/// Throws if no pool is starting, or if it failed to start.
+/// Throws if no pool is starting, or if its lock is poisoned. The helper worker then
+/// reports a crash, so these must not be used for an expected outcome.
 #[wasm_bindgen(js_name = runProverThread)]
 pub fn run_prover_thread() -> Result<(), JsValue> {
     let helpers = HELPER_THREADS
         .get()
         .ok_or_else(|| Error::new("The prover thread pool is not starting"))?;
-    let thread = helpers
+    // The pool sends one thread per helper, and a closed channel still delivers what
+    // it holds, so it closes empty only if the pool failed to start.
+    let Ok(thread) = helpers
         .lock()
         .map_err(|_| Error::new("A prover helper worker failed"))?
         .recv()
-        .map_err(|_| Error::new("The prover thread pool did not start"))?;
+    else {
+        return Ok(());
+    };
     thread.run();
     Ok(())
 }

@@ -104,31 +104,57 @@ test("the threaded build rejects and stops its threads when helpers do not start
   await expectDefaultBuildToRun(page);
 });
 
-test("a crashed prover thread stops WalletKit instead of leaving it blocked", async ({
+test("the threaded build reports why it failed to start when only some helpers start", async ({
   page,
 }) => {
   const threads = trackThreads(page);
-  // Helpers trap as a panic would, right after reporting ready, while the worker
-  // blocks in Rayon waiting for them to take their threads. Only the page can see it.
-  let trapping = 0;
-  await page.route(`**${THREADED_GLUE}`, async (route) => {
+  // The first helper fails to load once the others report ready and wait for their
+  // threads. Their wait then ends without a thread, which isn't a crash.
+  await routeHelpers(page, async (route, helper) => {
+    if (helper !== 1) return route.continue();
     const response = await route.fetch();
     const glue = await response.text();
-    const body = glue.replace(
-      "export function runProverThread() {",
-      '$&\n    throw new WebAssembly.RuntimeError("unreachable");',
-    );
-    if (body !== glue) trapping++;
-    await route.fulfill({ response, body });
+    await route.fulfill({
+      response,
+      body: `await new Promise((resolve) => setTimeout(resolve, 2_000));\nthrow new Error("simulated load failure");\n${glue}`,
+    });
   });
   await open(page, ISOLATED_ORIGIN);
-  expect(await initializeThreaded(page)).toBe(
-    "WalletKit crashed and must be reinitialized: a prover thread crashed",
+  expect(await initializeThreaded(page)).toContain(
+    "A prover thread failed to load",
   );
-  expect(trapping).toBeGreaterThan(0);
   await expect.poll(() => threads.stopped).toBe(threads.started);
   await expectDefaultBuildToRun(page);
 });
+
+// A panic traps as a `RuntimeError`; a stack overflow throws a `RangeError`.
+for (const thrown of ["WebAssembly.RuntimeError", "RangeError"]) {
+  test(`a prover thread that throws a ${thrown} stops WalletKit instead of leaving it blocked`, async ({
+    page,
+  }) => {
+    const threads = trackThreads(page);
+    // Helpers fail right after reporting ready, while the worker blocks in Rayon
+    // waiting for them to take their threads. Only the page can see it.
+    let failing = 0;
+    await page.route(`**${THREADED_GLUE}`, async (route) => {
+      const response = await route.fetch();
+      const glue = await response.text();
+      const body = glue.replace(
+        "export function runProverThread() {",
+        `$&\n    throw new ${thrown}("simulated failure");`,
+      );
+      if (body !== glue) failing++;
+      await route.fulfill({ response, body });
+    });
+    await open(page, ISOLATED_ORIGIN);
+    expect(await initializeThreaded(page)).toBe(
+      "WalletKit crashed and must be reinitialized: a prover thread crashed",
+    );
+    expect(failing).toBeGreaterThan(0);
+    await expect.poll(() => threads.stopped).toBe(threads.started);
+    await expectDefaultBuildToRun(page);
+  });
+}
 
 async function open(page: Page, origin = "") {
   await page.goto(`${origin}/`);
@@ -168,17 +194,19 @@ async function expectDefaultBuildToRun(page: Page) {
 
 /**
  * Serves the threaded glue to the worker, and hands each helper's import of it to
- * `helper`. The worker imports it first: it starts the helpers once it has
- * instantiated the module. Playwright can't route a worker's own script.
+ * `helper`, with the helper's number from 1. The worker imports it first: it starts
+ * the helpers once it has instantiated the module. Playwright can't route a worker's
+ * own script.
  */
 async function routeHelpers(
   page: Page,
-  helper: (route: Route) => Promise<void>,
+  helper: (route: Route, helper: number) => Promise<void>,
 ) {
   let requests = 0;
-  await page.route(`**${THREADED_GLUE}`, (route) =>
-    requests++ === 0 ? route.continue() : helper(route),
-  );
+  await page.route(`**${THREADED_GLUE}`, (route) => {
+    const request = requests++;
+    return request === 0 ? route.continue() : helper(route, request);
+  });
 }
 
 // Counts the threaded build's workers: the WalletKit worker, then the helpers it starts

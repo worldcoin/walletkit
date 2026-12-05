@@ -35,16 +35,15 @@ export const isProverThread = (): boolean => scope.name === HELPER_NAME;
 /**
  * Starts `count` helpers and resolves once each has instantiated the module.
  *
- * @throws If a helper fails to load or instantiate the module, or if they don't all
- * start within {@link STARTUP_TIMEOUT_MS}. The page then terminates this worker,
- * which stops the helpers too.
+ * @throws Once every helper has started or failed, if one failed to load or
+ * instantiate the module; or if they don't all start within
+ * {@link STARTUP_TIMEOUT_MS}. The page then terminates this worker, which stops the
+ * helpers too.
  */
 export async function startProverThreadHelpers(
   setup: ProverThreadSetup,
   count: number,
 ): Promise<void> {
-  // Don't terminate the helpers here on failure: when the page then terminates this
-  // worker, Chrome often doesn't finish tearing it down until the page closes.
   const ready = Array.from({ length: count }, () => {
     const worker = new Worker(scope.location.href, {
       type: "module",
@@ -55,12 +54,16 @@ export async function startProverThreadHelpers(
         "ready" in data
           ? resolve()
           : reject(new Error(`A prover thread failed to start: ${data.error}`));
-      worker.onerror = (event) =>
+      worker.onerror = (event) => {
+        // Uncancelled, a helper's error also reaches the page as this worker's own,
+        // before this worker reports it. The crash channel reports errors after ready.
+        event.preventDefault();
         reject(
           new Error(
             `A prover thread failed to load: ${event.message || "its script did not load"}`,
           ),
         );
+      };
       worker.onmessageerror = () =>
         reject(new Error("A prover thread sent an unreadable message"));
       worker.postMessage(setup);
@@ -78,8 +81,15 @@ export async function startProverThreadHelpers(
       STARTUP_TIMEOUT_MS,
     );
   });
+  // On failure, wait until no helper is still starting, and leave stopping them to the
+  // page, which terminates this worker. Chrome often leaves this worker's teardown
+  // unfinished until the page closes if a helper is starting, or was just terminated.
+  const settled = Promise.allSettled(ready).then((results) => {
+    for (const result of results)
+      if (result.status === "rejected") throw result.reason;
+  });
   try {
-    await Promise.race([Promise.all(ready), deadline]);
+    await Promise.race([settled, deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -87,7 +97,8 @@ export async function startProverThreadHelpers(
 
 /**
  * Serves this worker as a helper: waits for its {@link ProverThreadSetup}, instantiates
- * the module, reports ready and runs `runProverThread`, which returns only on failure.
+ * the module, reports ready and runs `runProverThread`, which returns only if the pool
+ * failed to start. The worker reports that failure itself.
  */
 export function serveAsProverThread(
   instantiate: (options: {
@@ -110,13 +121,11 @@ export function serveAsProverThread(
     try {
       runProverThread();
     } catch (error) {
-      // Other errors mean the pool failed to start, which the worker reports itself.
-      // Only a fixed message crosses: a panic's text can contain secrets.
-      if (error instanceof WebAssembly.RuntimeError) {
-        const channel = new BroadcastChannel(crashChannel);
-        channel.postMessage(PROVER_THREAD_CRASHED);
-        channel.close();
-      }
+      // Any failure here can leave the worker waiting for this thread. Only a fixed
+      // message crosses: the error's text, a panic's included, can contain secrets.
+      const channel = new BroadcastChannel(crashChannel);
+      channel.postMessage(PROVER_THREAD_CRASHED);
+      channel.close();
       throw error;
     }
   };
