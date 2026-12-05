@@ -87,6 +87,7 @@ test("the threaded build rejects and stops its threads when helpers do not start
   page,
 }) => {
   const threads = trackThreads(page);
+  await page.clock.install();
   // A helper whose glue never finishes loading neither reports ready nor fails.
   await routeHelpers(page, async (route) => {
     const response = await route.fetch();
@@ -97,7 +98,14 @@ test("the threaded build rejects and stops its threads when helpers do not start
     });
   });
   await open(page, ISOLATED_ORIGIN);
-  expect(await initializeThreaded(page)).toContain(
+  const result = initializeThreaded(page);
+  // Three minutes of page time pass while the worker waits: it answers every ping,
+  // so the page doesn't stop it as unresponsive.
+  for (let step = 0; step < 18; step++) {
+    await page.clock.fastForward("00:10");
+    await page.waitForTimeout(50);
+  }
+  expect(await result).toContain(
     "Prover threads did not start within 10000 ms",
   );
   await expect.poll(() => threads.stopped).toBe(threads.started);
@@ -148,6 +156,29 @@ for (const thrown of ["WebAssembly.RuntimeError", "RangeError"]) {
     await expectDefaultBuildToRun(page);
   });
 }
+
+test("a worker that stops responding is stopped after 2 minutes", async ({
+  page,
+}) => {
+  const threads = trackThreads(page);
+  await page.clock.install();
+  // Helpers block for good right after reporting ready, as a deadlock would. They
+  // stay alive and hold their locks, and the worker stays blocked in Rayon.
+  const patched = await patchRunProverThread(
+    page,
+    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
+  );
+  await open(page, ISOLATED_ORIGIN);
+  const result = initializeThreaded(page);
+  await expect.poll(() => patched.workers).toBeGreaterThan(1);
+  await page.waitForTimeout(1_000);
+  await page.clock.fastForward("02:10");
+  expect(await result).toBe(
+    "WalletKit didn't respond for 2 minutes and must be reinitialized",
+  );
+  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectDefaultBuildToRun(page);
+});
 
 test("a prover thread that stops without a word stops WalletKit at once", async ({
   page,

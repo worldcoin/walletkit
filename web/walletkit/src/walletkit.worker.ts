@@ -5,6 +5,7 @@ import type {
 } from "./generated/walletkit.js";
 import type {
   Handle,
+  Ping,
   PoseGuardReply,
   Ref,
   Request,
@@ -20,7 +21,9 @@ import {
 } from "./prover-threads";
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<Request | PoseGuardReply>) => void) | null;
+  onmessage:
+    | ((event: MessageEvent<Request | PoseGuardReply | Ping>) => void)
+    | null;
   postMessage(message: WorkerMessage): void;
 };
 
@@ -94,7 +97,13 @@ if (isProverThread())
   serveAsProverThread(init, wasmExports.runProverThread as () => void);
 else scope.onmessage = handleMessage;
 
-function handleMessage({ data }: MessageEvent<Request | PoseGuardReply>) {
+function handleMessage({
+  data,
+}: MessageEvent<Request | PoseGuardReply | Ping>) {
+  if (data.op === "ping") {
+    scope.postMessage({ event: "pong" });
+    return;
+  }
   if (data.op === "poseGuardImages" || data.op === "cancelPoseGuard") {
     handlePoseGuardReply(data);
     return;
