@@ -195,7 +195,8 @@ WalletKit reports failures in these ways:
 - If storage setup fails, `initializeWalletKit` rejects with a `StorageError`
   whose `code` is `PersistentStorage`.
 - A crash in WalletKit's Rust code stops the instance, and every later call
-  rejects. To recover, initialize a new instance.
+  rejects. So does the browser stopping one of WalletKit's workers, for example when
+  it runs out of memory. To recover, initialize a new instance.
 
 WalletKit logs its own warnings and errors to the worker's console. To redact hex
 secrets from your own messages before you log them, call

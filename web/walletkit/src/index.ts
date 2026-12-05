@@ -99,11 +99,13 @@ class WorkerClient implements Rpc {
   private closing?: Promise<void>;
   private poseGuard?: PoseGuardAttempt;
   /**
-   * @internal The `BroadcastChannel` on which the threaded build's prover threads
-   * report a crash. Unique per instance, so a crash stops only this one.
+   * @internal The `BroadcastChannel` on which the instance's workers report a crash
+   * or announce their liveness locks. Unique per instance, so it stops only this one.
    */
   readonly crashChannel = `walletkit-crash-${randomHex(16)}`;
   private readonly crashes = new BroadcastChannel(this.crashChannel);
+  /** Aborts the requests for liveness locks once the client stops the workers itself. */
+  private readonly unwatch = new AbortController();
 
   /** @internal Use initializeWalletKit(). */
   constructor(private readonly worker: Worker) {
@@ -121,7 +123,25 @@ class WorkerClient implements Rpc {
             "WalletKit crashed and must be reinitialized: a prover thread crashed",
           ),
         );
+      else if (isRecord(data) && typeof data.held === "string")
+        this.watchLiveness(data.held);
     };
+  }
+
+  /** Stops the client as soon as the worker holding `lock` stops (`liveness.ts`). */
+  private watchLiveness(lock: string) {
+    navigator.locks
+      .request(lock, { signal: this.unwatch.signal }, () =>
+        this.stop(
+          new Error(
+            "WalletKit crashed and must be reinitialized: one of its workers stopped",
+          ),
+        ),
+      )
+      .catch((error: unknown) => {
+        // `stop` aborts the requests before it terminates the workers.
+        if (!this.unwatch.signal.aborted) throw error;
+      });
   }
 
   /**
@@ -382,6 +402,7 @@ class WorkerClient implements Rpc {
       this.stopped = true;
       this.stopReason = reason;
     }
+    this.unwatch.abort();
     this.worker.terminate();
     this.crashes.close();
     for (const pending of this.pending.values()) pending.reject(reason);

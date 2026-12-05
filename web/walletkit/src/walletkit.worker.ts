@@ -12,6 +12,7 @@ import type {
   WorkerMessage,
 } from "./protocol";
 import { clearBytes } from "./protocol";
+import { holdLivenessLock } from "./liveness";
 import {
   isProverThread,
   serveAsProverThread,
@@ -263,6 +264,7 @@ async function initialize(
   crashChannel: string,
 ): Promise<void> {
   if (initialized) throw new Error("WalletKit is already initialized");
+  await holdLivenessLock(crashChannel);
   if (startProverThreads) {
     if (!globalThis.crossOriginIsolated)
       throw new Error(

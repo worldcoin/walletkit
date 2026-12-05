@@ -18,6 +18,13 @@ export type Handle = number;
  */
 export const PROVER_THREAD_CRASHED = "walletkit-prover-thread-crashed";
 
+/**
+ * What the instance's workers post on its crash channel: a crashed prover thread
+ * reports {@link PROVER_THREAD_CRASHED}, and every worker announces the Web Lock it
+ * `held` while it runs (`liveness.ts`).
+ */
+export type CrashReport = typeof PROVER_THREAD_CRASHED | { held: string };
+
 /** A Rust object owned by the worker. */
 export interface Ref {
   $ref: Handle;
@@ -32,7 +39,7 @@ export type Request = { id: number } & (
   | {
       op: "initialize";
       wasmUrl: string;
-      /** The `BroadcastChannel` on which the page hears of a crashed prover thread. */
+      /** The `BroadcastChannel` on which the page hears of a crashed or stopped worker. */
       crashChannel: string;
     }
   | { op: "call"; target: Target; args: unknown[] }

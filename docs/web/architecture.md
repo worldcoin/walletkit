@@ -112,6 +112,13 @@ opens for each instance, and the client stops the same way. The message carries 
 error text, which can contain secrets. The worker cancels its helpers' `error`
 events, so a helper's error never reaches the page directly.
 
+A worker that stops without a word, as when the browser kills it, can't report
+anything. Each worker, the main one and every helper, holds a Web Lock while it runs
+and announces the lock's name on the crash channel (`liveness.ts`). The client
+requests each lock, and the browser grants the request when the worker stops,
+blocked or not. Unless the client stopped the workers itself, it then stops as it
+does for a crash.
+
 The workspace release profile sets `panic = "abort"`, so a panic on iOS or Android
 ends the app process. Code shared with those platforms must return errors instead
 of panicking.

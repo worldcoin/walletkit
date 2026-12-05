@@ -6,6 +6,7 @@
 // thread until the worker is terminated. While a proof runs, the worker is blocked in
 // Rayon and cannot handle events, so a crashed helper reports straight to the page, on
 // the instance's crash channel.
+import { holdLivenessLock } from "./liveness";
 import { PROVER_THREAD_CRASHED } from "./protocol";
 
 const HELPER_NAME = "walletkit-prover-thread";
@@ -111,6 +112,7 @@ export function serveAsProverThread(
     scope.onmessage = null;
     try {
       await instantiate({ module_or_path: module, memory });
+      await holdLivenessLock(crashChannel);
     } catch (error) {
       scope.postMessage({
         error: error instanceof Error ? error.message : String(error),

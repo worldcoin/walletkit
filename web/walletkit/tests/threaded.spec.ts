@@ -135,26 +135,38 @@ for (const thrown of ["WebAssembly.RuntimeError", "RangeError"]) {
     const threads = trackThreads(page);
     // Helpers fail right after reporting ready, while the worker blocks in Rayon
     // waiting for them to take their threads. Only the page can see it.
-    let failing = 0;
-    await page.route(`**${THREADED_GLUE}`, async (route) => {
-      const response = await route.fetch();
-      const glue = await response.text();
-      const body = glue.replace(
-        "export function runProverThread() {",
-        `$&\n    throw new ${thrown}("simulated failure");`,
-      );
-      if (body !== glue) failing++;
-      await route.fulfill({ response, body });
-    });
+    const patched = await patchRunProverThread(
+      page,
+      `throw new ${thrown}("simulated failure");`,
+    );
     await open(page, ISOLATED_ORIGIN);
     expect(await initializeThreaded(page)).toBe(
       "WalletKit crashed and must be reinitialized: a prover thread crashed",
     );
-    expect(failing).toBeGreaterThan(0);
+    expect(patched.workers).toBeGreaterThan(0);
     await expect.poll(() => threads.stopped).toBe(threads.started);
     await expectDefaultBuildToRun(page);
   });
 }
+
+test("a prover thread that stops without a word stops WalletKit at once", async ({
+  page,
+}) => {
+  const threads = trackThreads(page);
+  // As when the browser kills a helper: it reports nothing, and the worker stays
+  // blocked in Rayon waiting for it. The helper's released lock tells the page.
+  const patched = await patchRunProverThread(
+    page,
+    "self.close();\n    return;",
+  );
+  await open(page, ISOLATED_ORIGIN);
+  expect(await initializeThreaded(page)).toBe(
+    "WalletKit crashed and must be reinitialized: one of its workers stopped",
+  );
+  expect(patched.workers).toBeGreaterThan(0);
+  await expect.poll(() => threads.stopped).toBe(threads.started);
+  await expectDefaultBuildToRun(page);
+});
 
 async function open(page: Page, origin = "") {
   await page.goto(`${origin}/`);
@@ -190,6 +202,25 @@ async function expectDefaultBuildToRun(page: Page) {
     }
   });
   expect(address).toMatch(/^0x[0-9a-f]{40}$/i);
+}
+
+/**
+ * Runs `code` first in `runProverThread`, which only helpers call, and counts the
+ * workers served the patched glue.
+ */
+async function patchRunProverThread(page: Page, code: string) {
+  const patched = { workers: 0 };
+  await page.route(`**${THREADED_GLUE}`, async (route) => {
+    const response = await route.fetch();
+    const glue = await response.text();
+    const body = glue.replace(
+      "export function runProverThread() {",
+      `$&\n    ${code}`,
+    );
+    if (body !== glue) patched.workers++;
+    await route.fulfill({ response, body });
+  });
+  return patched;
 }
 
 /**
