@@ -1522,6 +1522,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embedding_similarity_sends_the_face_image_to_a_selfie_check_pipeline() {
+        use world_id_core::{
+            face_binding::{FaceAmpcShare, FaceAssociatedData, FaceEmbedding},
+            primitives::SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        };
+        use world_id_proof::embedding_similarity_proof::FACE_PIPELINE_TYPE;
+
+        let slots = [200, 400, 800];
+        let mut face_pipeline = pipeline(2, LIVE_FRAME, &slots);
+        face_pipeline["type"] = FACE_PIPELINE_TYPE.into();
+        face_pipeline["inputs"][0]["role"] = "credential_image".into();
+        let (manifest, release_hash) = manifest_with_pipelines(
+            ISS,
+            ENGINE_HASH,
+            "release-1",
+            &serde_json::json!([pipeline(1, LIVE_FRAME, &slots), face_pipeline]),
+        );
+        let client = FakeClient::with_release(release_hash, [Ok(verified())]);
+        let mut proof_request = request_at(2);
+        proof_request.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+        let share = |data: &str| FaceAmpcShare {
+            version: "1.0".into(),
+            share_data: data.into(),
+        };
+        let face = FaceAssociatedData {
+            embeddings: vec![FaceEmbedding {
+                embedding: "AAECAw==".into(),
+                embedding_type: "facenet".into(),
+                embedding_version: "1.0".into(),
+                embedding_inference_backend: "onnx".into(),
+            }],
+            face_image_png: frame().credential_image,
+            capture_id: "capture".into(),
+            captured_at: NOW,
+            shares: [share("MA=="), share("MQ=="), share("Mg==")],
+        };
+        let credential = Credential {
+            associated_data_commitment: face.associated_data_hash().unwrap(),
+            ..Credential::new().issuer_schema_id(SELFIE_CHECK_ISSUER_SCHEMA_ID)
+        };
+
+        match_embedding_similarity(
+            &client,
+            &provider_of(&[&manifest]),
+            &EmbeddingSimilarityExchange {
+                proof_request: &proof_request,
+                credential: &credential,
+                binding: &CredentialBinding::SelfieCheck(face),
+                images: &frame(),
+                billing_nullifier: FieldElement::ZERO,
+                now: NOW,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(client.sent(), [(2, 2, release_hash)]);
+        let payload = client.requests.lock().unwrap()[0].payload().unwrap();
+        assert_eq!(payload.entries[0], Some(b"credential image".to_vec()));
+    }
+
+    #[tokio::test]
     async fn embedding_similarity_refuses_a_credential_not_committing_to_its_binding() {
         let client = FakeClient::new([]);
         let other_package = CredentialBinding::Orb {

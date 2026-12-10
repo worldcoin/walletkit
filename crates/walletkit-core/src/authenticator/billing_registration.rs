@@ -253,8 +253,8 @@ impl BillingScopes {
 }
 
 /// The credential a Proof of Embedding Similarity request asks for, which also proves its billing
-/// registration. The Billing Contract accepts only the `PoH` Credential, which is the one these
-/// requests ask for.
+/// registration. The Billing Contract accepts only the `PoH` Credential, so only a request that
+/// asks for it registers.
 pub(super) fn requested_credential(
     credentials: Vec<CredentialInput>,
     requested_issuer_schema_id: Option<u64>,
