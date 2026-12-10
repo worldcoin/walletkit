@@ -3225,16 +3225,18 @@ checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
 
 [[package]]
 name = "flamingo-verifier-api-types"
-version = "0.12.0"
-source = "git+https://github.com/worldcoin/flamingo?rev=2d1741fb3e0bb393ab3f32d31899747650d6045e#2d1741fb3e0bb393ab3f32d31899747650d6045e"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d65289d7143ed0c39c837d42b2e2d7e576f44cbc82fdec6fea697463ae0d6096"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "flamingo-verifier-client"
-version = "0.12.0"
-source = "git+https://github.com/worldcoin/flamingo?rev=2d1741fb3e0bb393ab3f32d31899747650d6045e#2d1741fb3e0bb393ab3f32d31899747650d6045e"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "889cbdedfdcdc5851325004d34b73e09e58d9608ea4edaec2f45e6b8a6b9cc57"
 dependencies = [
  "base64 0.22.1",
  "flamingo-verifier-api-types",
@@ -3258,8 +3260,9 @@ dependencies = [
 
 [[package]]
 name = "flamingo-verifier-sealed-types"
-version = "0.12.0"
-source = "git+https://github.com/worldcoin/flamingo?rev=2d1741fb3e0bb393ab3f32d31899747650d6045e#2d1741fb3e0bb393ab3f32d31899747650d6045e"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87e7b22077f95ca16cce9f76908c4eee69fc7a99c3f20b249e0e725e1041f3df"
 dependencies = [
  "ciborium",
  "flamingo-verifier-api-types",

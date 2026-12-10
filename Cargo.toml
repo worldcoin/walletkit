@@ -44,9 +44,9 @@ clap = "4"
 ctor = "0.2"
 dirs = "6"
 dotenvy = "0.15.7"
-flamingo-verifier-api-types = "0.12.0"
-flamingo-verifier-client = "0.12.0"
-flamingo-verifier-sealed-types = "0.12.0"
+flamingo-verifier-api-types = "0.13.0"
+flamingo-verifier-client = "0.13.0"
+flamingo-verifier-sealed-types = "0.13.0"
 eyre = "0.6"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
@@ -103,14 +103,6 @@ walletkit-db = { version = "0.33.1", path = "crates/walletkit-db" }
 walletkit-sqlite = { version = "0.33.1", path = "crates/walletkit-sqlite" }
 # Unpublished test helpers
 walletkit-testkit = { path = "crates/walletkit-testkit" }
-
-# TODO: Temporary, the unreleased Flamingo crates of https://github.com/worldcoin/flamingo/pull/205 still
-# carry version 0.12.0. Once Flamingo 0.13.0 is published on crates.io, remove this whole section and
-# set the three `flamingo-verifier-*` versions above to "0.13.0".
-[patch.crates-io]
-flamingo-verifier-api-types = { git = "https://github.com/worldcoin/flamingo", rev = "2d1741fb3e0bb393ab3f32d31899747650d6045e" }
-flamingo-verifier-client = { git = "https://github.com/worldcoin/flamingo", rev = "2d1741fb3e0bb393ab3f32d31899747650d6045e" }
-flamingo-verifier-sealed-types = { git = "https://github.com/worldcoin/flamingo", rev = "2d1741fb3e0bb393ab3f32d31899747650d6045e" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
