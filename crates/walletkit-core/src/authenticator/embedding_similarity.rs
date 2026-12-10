@@ -5,12 +5,12 @@ use std::sync::Arc;
 use alloy_core::primitives::Address;
 use backon::BackoffBuilder as _;
 use flamingo_verifier_client::VerifiedMatchResult;
-use flamingo_verifier_sealed_types::FailureReason;
 use world_id_core::{
-    primitives::billing::BillingWitness, EmbeddingSimilarityImages, FieldElement,
-    FlamingoResult, LabeledInput as CoreLabeledInput,
+    primitives::billing::BillingWitness, Credential, CredentialBinding,
+    EmbeddingSimilarityImages, FieldElement, FlamingoResult,
+    LabeledInput as CoreLabeledInput,
 };
-use world_id_flamingo::FlamingoToken;
+use world_id_flamingo::VerifierErrorCode;
 
 use super::{
     billing_registration::{requested_credential, BillingRegistration},
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::error::WalletKitError;
 use crate::flamingo::{
-    EmbeddingSimilarityMatch, FlamingoDebugReport, FlamingoMatchRejection,
+    EmbeddingSimilarityExchange, EmbeddingSimilarityMatch, FlamingoMatchRejection,
     FlamingoMatcher,
 };
 use crate::primitives::ParseFromForeignBinding;
@@ -85,22 +85,49 @@ impl From<LabeledInput> for CoreLabeledInput {
 }
 
 /// The outcome of a Proof of Embedding Similarity.
-#[derive(Debug, uniffi::Enum)]
+///
+/// A `debug_report` holds Engine-defined bytes that may describe biometric data. It must not be
+/// forwarded without the user's explicit consent, and then only to the Engine Provider.
+#[derive(uniffi::Enum)]
 pub enum EmbeddingSimilarityOutcome {
     /// The Engine passed and the proof was generated.
     Proven {
         /// The response for the RP.
         response: Arc<ProofResponse>,
-        /// Engine diagnostics, not covered by the proof.
-        debug_report: FlamingoDebugReport,
+        /// Engine diagnostics, if the Engine produced any. The proof does not cover them.
+        debug_report: Option<Vec<u8>>,
     },
     /// The Verifier reported a rejection, so no proof was generated.
     Rejected {
-        /// Structured input or biometric rejection.
+        /// Why the Verifier or the Engine rejected the request.
         reason: FlamingoMatchRejection,
-        /// Engine diagnostics, if produced before rejection.
-        debug_report: FlamingoDebugReport,
+        /// Engine diagnostics, if the Engine ran and produced any.
+        debug_report: Option<Vec<u8>>,
     },
+}
+
+/// Omits the debug report, which may describe biometric data.
+impl std::fmt::Debug for EmbeddingSimilarityOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Proven {
+                response,
+                debug_report,
+            } => f
+                .debug_struct("Proven")
+                .field("response", response)
+                .field("has_debug_report", &debug_report.is_some())
+                .finish(),
+            Self::Rejected {
+                reason,
+                debug_report,
+            } => f
+                .debug_struct("Rejected")
+                .field("reason", reason)
+                .field("has_debug_report", &debug_report.is_some())
+                .finish(),
+        }
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -172,11 +199,16 @@ impl Authenticator {
             challenge: inputs.challenge,
             evidence: inputs.evidence.into_iter().map(Into::into).collect(),
         };
+        let binding = CredentialBinding::Orb {
+            hashes_json: inputs.hashes_json,
+        };
         let (exchanged, billing) = self
             .match_billed(
                 &BilledExchange {
                     proof_request,
                     matcher,
+                    credential: &credential.credential,
+                    binding: &binding,
                     images: &images,
                     billing_contract,
                     fixed_now,
@@ -188,27 +220,24 @@ impl Authenticator {
             VerifiedMatchResult::Success {
                 verified,
                 debug_report,
-            } => (verified, debug_report),
-            VerifiedMatchResult::Failed {
-                reason,
-                debug_report,
-            } => {
+            } => (*verified, debug_report),
+            VerifiedMatchResult::VerifierError(code) => {
                 return Ok(EmbeddingSimilarityOutcome::Rejected {
-                    reason: reason.into(),
-                    debug_report: debug_report.into(),
+                    reason: code.into(),
+                    debug_report: None,
+                })
+            }
+            VerifiedMatchResult::EngineError { code, debug_report } => {
+                return Ok(EmbeddingSimilarityOutcome::Rejected {
+                    reason: FlamingoMatchRejection::from_engine_error(code),
+                    debug_report,
                 })
             }
         };
         let flamingo = FlamingoResult {
-            token: FlamingoToken::from_cwt(&verified.statement.token).map_err(
-                |error| WalletKitError::Generic {
-                    error: format!(
-                        "the verified Flamingo Token does not decode: {error}"
-                    ),
-                },
-            )?,
+            token: verified.token,
             verifier_key: verified.verifier_key,
-            signing_key_attestation: verified.statement.signing_key_attestation.into(),
+            signing_key_attestation: verified.signing_key_attestation.into(),
             nonce_salt: exchanged.nonce_salt,
             commitments: exchanged.commitments,
         };
@@ -219,7 +248,7 @@ impl Authenticator {
             request,
             &flamingo,
             &credential,
-            &inputs.hashes_json,
+            &binding,
             billing.as_ref(),
             Some(account_inclusion_proof),
             session_id_r_seed,
@@ -229,7 +258,7 @@ impl Authenticator {
 
         Ok(EmbeddingSimilarityOutcome::Proven {
             response: Arc::new(result.proof_response.into()),
-            debug_report: debug_report.into(),
+            debug_report,
         })
     }
 }
@@ -242,6 +271,8 @@ const UNREGISTERED_RETRIES: u32 = 2;
 struct BilledExchange<'a> {
     proof_request: &'a ProofRequest,
     matcher: &'a FlamingoMatcher,
+    credential: &'a Credential,
+    binding: &'a CredentialBinding,
     images: &'a EmbeddingSimilarityImages,
     billing_contract: Option<Address>,
     fixed_now: Option<u64>,
@@ -282,19 +313,21 @@ impl Authenticator {
             // A registration can take minutes, so each request's expiry starts from a fresh clock.
             let matched = exchange
                 .matcher
-                .match_embedding_similarity(
-                    &exchange.proof_request.0,
-                    exchange.images,
+                .match_embedding_similarity(&EmbeddingSimilarityExchange {
+                    proof_request: &exchange.proof_request.0,
+                    credential: exchange.credential,
+                    binding: exchange.binding,
+                    images: exchange.images,
                     billing_nullifier,
-                    resolve_now(exchange.fixed_now)?,
-                )
+                    now: resolve_now(exchange.fixed_now)?,
+                })
                 .await?;
-            let (VerifiedMatchResult::Failed { reason, .. }, Some(billing_contract)) =
+            let (VerifiedMatchResult::VerifierError(reason), Some(billing_contract)) =
                 (&matched.result, exchange.billing_contract)
             else {
                 return Ok((matched, billing));
             };
-            match recoveries.next(reason) {
+            match recoveries.next(*reason) {
                 BillingRecovery::Resend => {
                     tracing::warn!(
                         %rp_id,
@@ -330,8 +363,8 @@ impl Authenticator {
                 BillingRecovery::Stop => {
                     if matches!(
                         reason,
-                        FailureReason::BillingNullifierRequired
-                            | FailureReason::BillingUnregistered
+                        VerifierErrorCode::BillingNullifierRequired
+                            | VerifierErrorCode::BillingUnregistered
                     ) {
                         tracing::warn!(
                             %rp_id,
@@ -393,15 +426,15 @@ impl BillingRecoveries {
     }
 
     /// The recovery from `reason`, recorded as taken.
-    const fn next(&mut self, reason: &FailureReason) -> BillingRecovery {
+    const fn next(&mut self, reason: VerifierErrorCode) -> BillingRecovery {
         let recovery = match reason {
-            FailureReason::BillingUnregistered
+            VerifierErrorCode::BillingUnregistered
                 if self.unregistered < UNREGISTERED_RETRIES =>
             {
                 BillingRecovery::Resend
             }
-            FailureReason::BillingNullifierRequired
-            | FailureReason::BillingUnregistered
+            VerifierErrorCode::BillingNullifierRequired
+            | VerifierErrorCode::BillingUnregistered
                 if !self.request_spent =>
             {
                 BillingRecovery::RegisterAgain
@@ -422,19 +455,19 @@ impl BillingRecoveries {
 
 #[cfg(test)]
 mod tests {
-    use flamingo_verifier_sealed_types::{ComparisonRole, FailureReason};
+    use world_id_flamingo::VerifierErrorCode;
 
     use super::{BillingRecoveries, BillingRecovery, UNREGISTERED_RETRIES};
 
     /// Replays the recoveries `match_billed` takes for a Verifier that rejects every request with
     /// `reason`, starting from a request that has not registered, returning them in order.
-    fn recoveries(reason: &FailureReason) -> Vec<BillingRecovery> {
+    fn recoveries(reason: VerifierErrorCode) -> Vec<BillingRecovery> {
         recoveries_from(BillingRecoveries::new(false), reason)
     }
 
     fn recoveries_from(
         mut recoveries: BillingRecoveries,
-        reason: &FailureReason,
+        reason: VerifierErrorCode,
     ) -> Vec<BillingRecovery> {
         std::iter::from_fn(|| match recoveries.next(reason) {
             BillingRecovery::Stop => None,
@@ -449,7 +482,7 @@ mod tests {
 
         assert_eq!(UNREGISTERED_RETRIES, 2);
         assert_eq!(
-            recoveries(&FailureReason::BillingUnregistered),
+            recoveries(VerifierErrorCode::BillingUnregistered),
             [Resend, Resend, RegisterAgain, Resend, Resend],
             "at most six requests, with one registration"
         );
@@ -460,14 +493,14 @@ mod tests {
         assert_eq!(
             recoveries_from(
                 BillingRecoveries::new(true),
-                &FailureReason::BillingUnregistered
+                VerifierErrorCode::BillingUnregistered
             ),
             [BillingRecovery::Resend, BillingRecovery::Resend],
             "registering again would reuse the request's nonce"
         );
         assert!(recoveries_from(
             BillingRecoveries::new(true),
-            &FailureReason::BillingNullifierRequired
+            VerifierErrorCode::BillingNullifierRequired
         )
         .is_empty());
     }
@@ -475,7 +508,7 @@ mod tests {
     #[test]
     fn registers_once_when_the_verifier_bills_an_rp_the_snapshot_did_not() {
         assert_eq!(
-            recoveries(&FailureReason::BillingNullifierRequired),
+            recoveries(VerifierErrorCode::BillingNullifierRequired),
             [BillingRecovery::RegisterAgain]
         );
     }
@@ -483,12 +516,11 @@ mod tests {
     #[test]
     fn returns_every_other_rejection_to_the_app() {
         for reason in [
-            FailureReason::MatchBelowThreshold(ComparisonRole::OrbSelfie),
-            FailureReason::Replayed,
-            FailureReason::Expired,
-            FailureReason::Internal,
+            VerifierErrorCode::MalformedRequest,
+            VerifierErrorCode::Replay,
+            VerifierErrorCode::Expired,
         ] {
-            assert!(recoveries(&reason).is_empty(), "{reason:?}");
+            assert!(recoveries(reason).is_empty(), "{reason:?}");
         }
     }
 }
