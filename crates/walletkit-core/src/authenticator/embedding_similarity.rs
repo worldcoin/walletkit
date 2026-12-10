@@ -231,6 +231,40 @@ impl std::fmt::Debug for EmbeddingSimilarityOutcome {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Authenticator {
+    /// The `issuer_schema_id` of the Credential that
+    /// [`Self::generate_embedding_similarity_proof`] proves for `proof_request`: the first one the
+    /// request names that the holder has, as the request lists them in the RP's order of
+    /// preference. Read that Credential's image and binding for the proof.
+    ///
+    /// # Errors
+    /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
+    ///   request.
+    /// - [`WalletKitError::UnfulfillableRequest`] if the holder has none of the Credentials the
+    ///   request names.
+    pub fn embedding_similarity_credential(
+        &self,
+        proof_request: &ProofRequest,
+        now: Option<u64>,
+    ) -> Result<u64, WalletKitError> {
+        if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
+            return Err(WalletKitError::InvalidInput {
+                attribute: "proof_type".to_string(),
+                reason: "must be embedding_similarity".to_string(),
+            });
+        }
+        let now = resolve_now(now)?;
+        Ok(requested_credential(
+            self.stored_credentials(now)?,
+            proof_request
+                .0
+                .requests
+                .iter()
+                .map(|item| item.issuer_schema_id),
+        )?
+        .credential
+        .issuer_schema_id)
+    }
+
     /// Generates a Proof of Embedding Similarity (WIP-202) for `proof_request`.
     ///
     /// If `billing_contract` bills the request's RP and the request asks for the `PoH` Credential,
@@ -254,8 +288,9 @@ impl Authenticator {
     /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
     ///   request, `billing_contract` is not an address or a Selfie Check binding does not hold
     ///   three AMPC shares.
-    /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is the one the
-    ///   request asks for. This is checked before any network call.
+    /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is one the
+    ///   request names. This is checked before any network call. The proof uses the first held,
+    ///   as [`Self::embedding_similarity_credential`] returns.
     /// - [`WalletKitError::BillingCapacityExhausted`] and other errors of the billing registration.
     /// - [`WalletKitError::Flamingo`] if the Flamingo exchange fails.
     /// - Other errors if the inclusion proof, the OPRF Nodes or proof generation fail.
@@ -281,7 +316,7 @@ impl Authenticator {
         let request = &proof_request.0;
         let credential = requested_credential(
             self.stored_credentials(now)?,
-            request.requests.first().map(|item| item.issuer_schema_id),
+            request.requests.iter().map(|item| item.issuer_schema_id),
         )?;
 
         let binding = inputs.binding.into_core(&inputs.credential_image)?;

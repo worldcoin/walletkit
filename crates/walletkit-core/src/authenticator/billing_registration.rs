@@ -10,7 +10,10 @@ use world_id_core::{
     api_types::{
         GatewayErrorCode, GatewayRequestId, GatewayRequestState, ServiceApiError,
     },
-    primitives::billing::{active_periods, BillingContext, BillingWitness},
+    primitives::{
+        billing::{active_periods, BillingContext, BillingWitness},
+        POH_ISSUER_SCHEMA_ID,
+    },
     AuthenticatorError, CredentialInput,
 };
 
@@ -87,7 +90,7 @@ impl Authenticator {
 
         let credential = requested_credential(
             self.stored_credentials(now)?,
-            request.requests.first().map(|item| item.issuer_schema_id),
+            [POH_ISSUER_SCHEMA_ID],
         )?;
         let scope = self.registration_scope(scopes).await?;
         let account_inclusion_proof =
@@ -252,18 +255,21 @@ impl BillingScopes {
     }
 }
 
-/// The credential a Proof of Embedding Similarity request asks for, which also proves its billing
-/// registration. The Billing Contract accepts only the `PoH` Credential, so only a request that
-/// asks for it registers.
+/// The first of the `requested` Credentials, in order, that the holder has. A Proof of Embedding
+/// Similarity request lists them in the RP's order of preference, so the proof answers the best
+/// one held. The Billing Contract accepts only the `PoH` Credential, so only it registers.
 pub(super) fn requested_credential(
-    credentials: Vec<CredentialInput>,
-    requested_issuer_schema_id: Option<u64>,
+    mut credentials: Vec<CredentialInput>,
+    requested: impl IntoIterator<Item = u64>,
 ) -> Result<CredentialInput, WalletKitError> {
-    credentials
+    requested
         .into_iter()
-        .find(|input| {
-            Some(input.credential.issuer_schema_id) == requested_issuer_schema_id
+        .find_map(|issuer_schema_id| {
+            credentials
+                .iter()
+                .position(|input| input.credential.issuer_schema_id == issuer_schema_id)
         })
+        .map(|index| credentials.swap_remove(index))
         .ok_or(WalletKitError::UnfulfillableRequest)
 }
 
@@ -475,10 +481,10 @@ mod tests {
         }
     }
 
-    fn chosen(credentials: &[u64], requested: Option<u64>) -> u64 {
+    fn chosen(credentials: &[u64], requested: &[u64]) -> u64 {
         requested_credential(
             credentials.iter().copied().map(credential).collect(),
-            requested,
+            requested.iter().copied(),
         )
         .unwrap()
         .credential
@@ -487,11 +493,15 @@ mod tests {
 
     #[test]
     fn registers_only_with_the_requested_credential() {
-        assert_eq!(chosen(&[1, 2, 3], Some(2)), 2);
+        assert_eq!(chosen(&[1, 2, 3], &[2]), 2);
+        // The first requested Credential held wins, in the request's order.
+        assert_eq!(chosen(&[1, 11], &[1, 11]), 1);
+        assert_eq!(chosen(&[1, 11], &[11, 1]), 11);
+        assert_eq!(chosen(&[11], &[1, 11]), 11);
         for (credentials, requested) in [
-            (vec![1, 2, 3], Some(9)),
-            (vec![1, 2, 3], None),
-            (Vec::new(), Some(1)),
+            (vec![1, 2, 3], vec![9]),
+            (vec![1, 2, 3], Vec::new()),
+            (Vec::new(), vec![1]),
         ] {
             assert!(matches!(
                 requested_credential(

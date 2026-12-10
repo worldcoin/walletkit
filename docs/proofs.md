@@ -66,9 +66,12 @@ asks for the live capture back (`return_live_capture`), and whether it requires 
 Authenticator Assertion Token. The RP signs only the hash, so call
 `matches_challenge` on the challenge image it sends before you use the image.
 
-A request asks for one Credential, and `generate_embedding_similarity_proof` takes
-that Credential's image as `credential_image` with the `binding` that ties the
-image to the Credential. For the PoH Credential, pass the PCP thumbnail and
+A request names one or two Credentials, the PoH Credential and the Selfie Check
+Credential, in the RP's order of preference. The proof answers the first one the
+holder has: call `embedding_similarity_credential` to learn which, then read
+that Credential's image. `generate_embedding_similarity_proof` takes the image
+as `credential_image` with the `binding` that ties the image to the
+Credential. For the PoH Credential, pass the PCP thumbnail and
 `CredentialImageBinding.Orb` with the PCP's `hashes.json`. For the Selfie Check
 Credential, pass the face custody package's `face_image.png` and
 `CredentialImageBinding.SelfieCheck` with the package's embeddings, capture ID,
