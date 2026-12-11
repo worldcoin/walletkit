@@ -309,9 +309,6 @@ impl Authenticator {
                 reason: "must be embedding_similarity".to_string(),
             });
         }
-        let billing_contract = billing_contract
-            .map(|address| Address::parse_from_ffi(&address, "billing_contract"))
-            .transpose()?;
         let now = resolve_now(now)?;
         let request = &proof_request.0;
         let credential = requested_credential(
@@ -323,7 +320,9 @@ impl Authenticator {
         // The Billing Contract registers only the PoH Credential (WIP-107), and the Flamingo
         // Verifier bills no other.
         let billing_contract = billing_contract
-            .filter(|_| credential.credential.issuer_schema_id == POH_ISSUER_SCHEMA_ID);
+            .filter(|_| credential.credential.issuer_schema_id == POH_ISSUER_SCHEMA_ID)
+            .map(|address| Address::parse_from_ffi(&address, "billing_contract"))
+            .transpose()?;
 
         let billing = match billing_contract {
             Some(billing_contract) => {
