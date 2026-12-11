@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0](https://github.com/worldcoin/walletkit/compare/v0.33.1...v0.34.0) - 2026-12-11
+
+### Added
+
+- *(core)* [**breaking**] world-id-protocol 0.30.0, Flamingo 0.13.1 and Selfie Check proofs ([#720](https://github.com/worldcoin/walletkit/pull/720))
+- *(registration)* [**breaking**] transfer selected credentials and attachments ([#698](https://github.com/worldcoin/walletkit/pull/698))
+
 ## [0.33.1](https://github.com/worldcoin/walletkit/compare/v0.33.0...v0.33.1) - 2026-12-03
 
 ### Fixed
