@@ -635,7 +635,7 @@ dependencies = [
  "alloy-serde",
  "alloy-sol-types",
  "alloy-trie",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -788,7 +788,7 @@ checksum = "df948f2f9530ed0325d789ad98aa08403aaeaf55ddd6eeaf0cda143e02afab39"
 dependencies = [
  "alloy-json-rpc",
  "alloy-transport",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "reqwest",
  "serde_json",
  "tower",
@@ -3225,18 +3225,18 @@ checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
 
 [[package]]
 name = "flamingo-verifier-api-types"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d65289d7143ed0c39c837d42b2e2d7e576f44cbc82fdec6fea697463ae0d6096"
+checksum = "4e48167c42b64bdd14257f1e37888570910b4d6d0be15dd4575f39c9d9b1f3b4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "flamingo-verifier-client"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "889cbdedfdcdc5851325004d34b73e09e58d9608ea4edaec2f45e6b8a6b9cc57"
+checksum = "c2008cf4f9e35afb9c11ac7a3dc5dd8104599f955b4bd2387967c022008b14c4"
 dependencies = [
  "base64 0.22.1",
  "flamingo-verifier-api-types",
@@ -3260,9 +3260,9 @@ dependencies = [
 
 [[package]]
 name = "flamingo-verifier-sealed-types"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87e7b22077f95ca16cce9f76908c4eee69fc7a99c3f20b249e0e725e1041f3df"
+checksum = "d20592cc2baa226c94fb81944d3483425ea1c66ff08b88f9e0b4a8d39c63b86d"
 dependencies = [
  "ciborium",
  "flamingo-verifier-api-types",
@@ -8377,7 +8377,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.52.0",
@@ -9968,9 +9968,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-authenticator"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2962c8e24c274fbdae969b00aced5cac2b7aa22595be858db6c8e9bfbfbb412f"
+checksum = "28b52ed329dfa58846f43dbcd0c6c45f73d72928be690725c04b328ed7338dd2"
 dependencies = [
  "aes-gcm",
  "alloy",
@@ -10014,9 +10014,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-core"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07bd4f2b5677282163e5adad07130194891123ae33fc0a4e612b6ebba9922d4e"
+checksum = "60713244d978dba3ca2b3db576bfaf62d642e707bfc6edb0729500b96214c54f"
 dependencies = [
  "taceo-eddsa-babyjubjub",
  "world-id-authenticator",
@@ -10027,9 +10027,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-flamingo"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf24bf1b04351fd600b2a36c98ca67fef3e0644e236e63ba9b19104a9a405113"
+checksum = "9701ecf012f49c1b2a0c50b5c9d20dbbd95bf29291aebf649e7a9cd17b5b4fac"
 dependencies = [
  "base64 0.22.1",
  "coset",
@@ -10046,9 +10046,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-primitives"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52b4176ee3d0ccda0d2ef057a2eacf1f2c180aa71a503474126141fdb9438b4a"
+checksum = "0835c0407b6475bd614a32caec34e7b8dba102c518e3ff89aef34bea95938a40"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -10086,9 +10086,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-proof"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c77bd2b6bbd6fb2c0cf63853e3cc8361e16c441c2aafe90b7edec2e377cc42b"
+checksum = "2125585ce6cb7ad786498d196202feff6be9c27b87b90866f5d3a3fe7b87d67c"
 dependencies = [
  "ark-bn254",
  "ark-ec",
@@ -10128,9 +10128,9 @@ dependencies = [
 
 [[package]]
 name = "world-id-registries"
-version = "0.29.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f09067dbcdab3db86562cd4fbabfffdbde12312cc6e417229da26b21baafd7dc"
+checksum = "d0eaae0d1fe3bba380d64c2097cb4d1cf594f2bc170fb6b75b8fe70044c22ca0"
 dependencies = [
  "alloy",
  "anyhow",
