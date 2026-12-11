@@ -275,6 +275,10 @@ impl Requested {
     /// The items of `request`, in its order, with the bounds
     /// `check_credentials_against_proof_request` applies: a Credential must outlive the request's
     /// creation unless the item sets another `expires_at_min`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only the Proof of Embedding Similarity reads it")
+    )]
     pub(super) fn items(request: &ProofRequest) -> impl Iterator<Item = Self> + '_ {
         request.0.requests.iter().map(|item| Self {
             issuer_schema_id: item.issuer_schema_id,
