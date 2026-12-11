@@ -10,7 +10,10 @@ use world_id_core::{
     api_types::{
         GatewayErrorCode, GatewayRequestId, GatewayRequestState, ServiceApiError,
     },
-    primitives::billing::{active_periods, BillingContext, BillingWitness},
+    primitives::{
+        billing::{active_periods, BillingContext, BillingWitness},
+        POH_ISSUER_SCHEMA_ID,
+    },
     AuthenticatorError, CredentialInput,
 };
 
@@ -87,7 +90,7 @@ impl Authenticator {
 
         let credential = requested_credential(
             self.stored_credentials(now)?,
-            request.requests.first().map(|item| item.issuer_schema_id),
+            [Requested::schema(POH_ISSUER_SCHEMA_ID)],
         )?;
         let scope = self.registration_scope(scopes).await?;
         let account_inclusion_proof =
@@ -252,18 +255,61 @@ impl BillingScopes {
     }
 }
 
-/// The credential a Proof of Embedding Similarity request asks for, which also proves its billing
-/// registration. The Billing Contract accepts only the `PoH` Credential, which is the one these
-/// requests ask for.
-pub(super) fn requested_credential(
-    credentials: Vec<CredentialInput>,
-    requested_issuer_schema_id: Option<u64>,
-) -> Result<CredentialInput, WalletKitError> {
-    credentials
-        .into_iter()
-        .find(|input| {
-            Some(input.credential.issuer_schema_id) == requested_issuer_schema_id
+/// What a request asks of one Credential: its schema and the bounds on its dates.
+pub(super) struct Requested {
+    issuer_schema_id: u64,
+    genesis_issued_at_min: u64,
+    expires_at_min: u64,
+}
+
+impl Requested {
+    /// The Credential of a schema, with no bounds on its dates.
+    pub(super) const fn schema(issuer_schema_id: u64) -> Self {
+        Self {
+            issuer_schema_id,
+            genesis_issued_at_min: 0,
+            expires_at_min: 0,
+        }
+    }
+
+    /// The items of `request`, in its order, with the bounds
+    /// `check_credentials_against_proof_request` applies: a Credential must outlive the request's
+    /// creation unless the item sets another `expires_at_min`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only the Proof of Embedding Similarity reads it")
+    )]
+    pub(super) fn items(request: &ProofRequest) -> impl Iterator<Item = Self> + '_ {
+        request.0.requests.iter().map(|item| Self {
+            issuer_schema_id: item.issuer_schema_id,
+            genesis_issued_at_min: item.genesis_issued_at_min.unwrap_or(0),
+            expires_at_min: item.expires_at_min.unwrap_or(request.0.created_at),
         })
+    }
+
+    const fn accepts(&self, input: &CredentialInput) -> bool {
+        input.credential.issuer_schema_id == self.issuer_schema_id
+            && input.credential.genesis_issued_at >= self.genesis_issued_at_min
+            && input.credential.expires_at > self.expires_at_min
+    }
+}
+
+/// The first of the `requested` Credentials, in order, that the holder has within its bounds. A
+/// Proof of Embedding Similarity request lists them in the RP's order of preference, so the proof
+/// answers the best one held. The Billing Contract accepts only the `PoH` Credential, so only it
+/// registers.
+pub(super) fn requested_credential(
+    mut credentials: Vec<CredentialInput>,
+    requested: impl IntoIterator<Item = Requested>,
+) -> Result<CredentialInput, WalletKitError> {
+    requested
+        .into_iter()
+        .find_map(|requested| {
+            credentials
+                .iter()
+                .position(|input| requested.accepts(input))
+        })
+        .map(|index| credentials.swap_remove(index))
         .ok_or(WalletKitError::UnfulfillableRequest)
 }
 
@@ -326,7 +372,7 @@ mod tests {
 
     use super::{
         requested_credential, status_outcome, submission_outcome, BillingScopes,
-        Outcome,
+        Outcome, Requested,
     };
     use crate::authenticator::tests::test_authenticator;
     use crate::error::WalletKitError;
@@ -468,39 +514,74 @@ mod tests {
         cleanup_test_storage(&root);
     }
 
+    /// A Credential issued at 50 that expires at 100.
     fn credential(issuer_schema_id: u64) -> CredentialInput {
         CredentialInput {
-            credential: CoreCredential::new().issuer_schema_id(issuer_schema_id),
+            credential: CoreCredential::new()
+                .issuer_schema_id(issuer_schema_id)
+                .genesis_issued_at(50)
+                .expires_at(100),
             blinding_factor: FieldElement::ZERO,
         }
     }
 
-    fn chosen(credentials: &[u64], requested: Option<u64>) -> u64 {
+    fn choose(
+        credentials: &[u64],
+        requested: Vec<Requested>,
+    ) -> Result<u64, WalletKitError> {
         requested_credential(
             credentials.iter().copied().map(credential).collect(),
             requested,
         )
-        .unwrap()
-        .credential
-        .issuer_schema_id
+        .map(|input| input.credential.issuer_schema_id)
+    }
+
+    fn schemas(requested: &[u64]) -> Vec<Requested> {
+        requested.iter().copied().map(Requested::schema).collect()
     }
 
     #[test]
     fn registers_only_with_the_requested_credential() {
-        assert_eq!(chosen(&[1, 2, 3], Some(2)), 2);
+        assert_eq!(choose(&[1, 2, 3], schemas(&[2])).unwrap(), 2);
+        // The first requested Credential held wins, in the request's order.
+        assert_eq!(choose(&[1, 11], schemas(&[1, 11])).unwrap(), 1);
+        assert_eq!(choose(&[1, 11], schemas(&[11, 1])).unwrap(), 11);
+        assert_eq!(choose(&[11], schemas(&[1, 11])).unwrap(), 11);
         for (credentials, requested) in [
-            (vec![1, 2, 3], Some(9)),
-            (vec![1, 2, 3], None),
-            (Vec::new(), Some(1)),
+            (vec![1, 2, 3], vec![9]),
+            (vec![1, 2, 3], Vec::new()),
+            (Vec::new(), vec![1]),
         ] {
             assert!(matches!(
-                requested_credential(
-                    credentials.into_iter().map(credential).collect(),
-                    requested
-                ),
+                choose(&credentials, schemas(&requested)),
                 Err(WalletKitError::UnfulfillableRequest)
             ));
         }
+    }
+
+    #[test]
+    fn skips_a_held_credential_outside_the_requested_dates() {
+        let bounded = |genesis_issued_at_min, expires_at_min| Requested {
+            issuer_schema_id: 1,
+            genesis_issued_at_min,
+            expires_at_min,
+        };
+        // Issued at the bound and expiring after it: taken.
+        assert_eq!(
+            choose(&[1, 11], vec![bounded(50, 99), Requested::schema(11)]).unwrap(),
+            1
+        );
+        // Issued too early, or expiring no later than the bound: the next item is taken.
+        for first in [bounded(51, 0), bounded(0, 100)] {
+            assert_eq!(
+                choose(&[1, 11], vec![first, Requested::schema(11)]).unwrap(),
+                11
+            );
+        }
+        assert!(matches!(
+            choose(&[1], vec![bounded(51, 0)]),
+            Err(WalletKitError::UnfulfillableRequest)
+        ));
     }
 
     #[test]
