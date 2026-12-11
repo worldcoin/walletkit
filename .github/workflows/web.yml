@@ -28,6 +28,7 @@ on:
       - "flake.nix"
       - "nix/**"
       - "rust-toolchain.toml"
+      - "rust-toolchain-threads.toml"
       - "web/walletkit/**"
   push:
     branches:
@@ -47,6 +48,7 @@ on:
       - "flake.nix"
       - "nix/**"
       - "rust-toolchain.toml"
+      - "rust-toolchain-threads.toml"
       - "web/walletkit/**"
   release:
     types: [published]
@@ -176,7 +178,9 @@ jobs:
           CONTENTS=$(tar -tzf "$TARBALL")
           echo "$CONTENTS"
           for file in dist/index.js dist/index.d.ts dist/walletkit.worker.js \
-            dist/generated/walletkit.wasm dist/generated/walletkit.d.ts README.md; do
+            dist/generated/walletkit.wasm dist/generated/walletkit.d.ts \
+            dist/threaded/walletkit.worker.js dist/threaded/generated/walletkit.js \
+            dist/threaded/generated/walletkit.wasm README.md; do
             grep -qx "package/$file" <<< "$CONTENTS" || {
               echo "::error::$file is missing from the package tarball"
               exit 1

@@ -97,12 +97,30 @@ fields; the worker appends `detail` to the message before sending it to the page
 Every message and detail passes through `sanitize_hex_secrets`. Argument
 validation throws a `TypeError`.
 
-A Rust panic traps the WASM module and leaves its memory in an unknown state. The
-worker detects the resulting `WebAssembly.RuntimeError`, marks itself crashed, and
-flags the error response as fatal. The page client, the `WorkerClient` class in
+A Rust panic traps the WASM module as a `WebAssembly.RuntimeError`, and a stack
+overflow throws a `RangeError`, or an `InternalError` in Firefox, through running Rust
+code. No Rust destructor runs in either case, so the module's state is unknown: a lock
+that was held stays held, and in the threaded build the next attempt to take it waits
+forever. The worker detects these errors, marks itself crashed, and flags the error
+response as fatal. The page client, the `WorkerClient` class in
 `index.ts` that owns the worker and its pending requests, then stops: it rejects
 pending and later calls, and `isStopped()` returns `true`. A worker `error` or
 `messageerror` event stops the client the same way.
+
+In the threaded build, a helper worker can also fail after it reports ready: a panic
+traps it, or another exception, such as a stack overflow, escapes its Rayon thread.
+The worker can't report it, because it is blocked in Rayon waiting for that helper.
+Instead, the helper posts a fixed message on a `BroadcastChannel` that the client
+opens for each instance, and the client stops the same way. The message carries no
+error text, which can contain secrets. The worker cancels its helpers' `error`
+events, so a helper's error never reaches the page directly.
+
+A worker that stops without a word, as when the browser kills it, can't report
+anything. Each worker, the main one and every helper, holds a Web Lock while it runs
+and announces the lock's name on the crash channel (`liveness.ts`). The client
+requests each lock, and the browser grants the request when the worker stops,
+blocked or not. Unless the client stopped the workers itself, it then stops as it
+does for a crash.
 
 The workspace release profile sets `panic = "abort"`, so a panic on iOS or Android
 ends the app process. Code shared with those platforms must return errors instead
@@ -140,8 +158,10 @@ opens. The storage design has these parts:
 
 `bun run build` in `web/walletkit` produces the published `dist` directory:
 
-1. `cargo build` compiles the `walletkit-web` crate for `wasm32-unknown-unknown` in
-   release mode.
+1. `cargo build` compiles the `walletkit-web` crate for `wasm32-unknown-unknown`
+   with the `browser` profile from the root `Cargo.toml`. It inherits the
+   size-optimized release profile and compiles the proving dependencies with
+   `opt-level = 3`, because proofs run in the browser worker.
 1. The `wasm-bindgen` CLI generates the JavaScript glue and TypeScript declarations
    with `--target web`. The CLI version must match the `wasm-bindgen` crate in
    `Cargo.lock`; the build checks this.
@@ -151,6 +171,27 @@ opens. The storage design has these parts:
    copies the module and its declarations into `dist/generated`.
 
 The module embeds the proving keys uncompressed (the `embed-zkeys` feature), which
-is why it is about 40 MB and why the browser needs no `CachingZkArtifacts`.
+is why it is about 45 MB and why the browser needs no `CachingZkArtifacts`.
+
+### Threaded build
+
+The build repeats the first three steps for `dist/threaded` with the crate's
+`threads` feature. It uses the nightly pinned in `rust-toolchain-threads.toml` to
+rebuild the standard library with atomics (`-Zbuild-std`), and links a module that
+imports shared memory. SQLite's C code is compiled with atomics too.
+
+The worker joins a Rayon pool as its first thread, and starts the other threads as
+helper workers from its own script
+([`threads.rs`](https://github.com/worldcoin/walletkit/blob/main/crates/walletkit-web/src/threads.rs)
+and `prover-threads.ts`). Each helper instantiates the module on the same memory,
+reports that it is ready, and runs one Rayon thread. The pool has up to 10 threads.
+Initialization rejects if a helper fails to load or instantiate the module, once
+every helper has started or failed, or if the helpers don't all start within 10
+seconds. The client then terminates the worker, which stops its helpers too.
+
+The threaded worker is bundled from the same source as the default one, but with its
+import of the wasm-bindgen glue left external, so it loads the threaded glue from
+`dist/threaded/generated`. `WebSocket.send` rejects views of shared memory, so the
+threaded worker copies them before sending.
 
 For the build commands, see [Develop the browser package](development.md).

@@ -119,6 +119,38 @@ lto = true      # Enable Link Time Optimization.
 panic = "abort"
 debug = false
 
+# `web/walletkit/scripts/build-wasm.mjs` builds the browser package with this profile.
+# It compiles the prover's hot crates for speed and keeps release's size settings for the rest.
+[profile.browser]
+inherits = "release"
+
+[profile.browser.package.world-id-proof]
+opt-level = 3
+
+[profile.browser.package.provekit-common]
+opt-level = 3
+
+[profile.browser.package.provekit-prover]
+opt-level = 3
+
+[profile.browser.package.provekit-whir]
+opt-level = 3
+
+[profile.browser.package.ark-ff]
+opt-level = 3
+
+[profile.browser.package.ark-bn254]
+opt-level = 3
+
+[profile.browser.package.acir_field]
+opt-level = 3
+
+[profile.browser.package.provekit_acvm]
+opt-level = 3
+
+[profile.browser.package.provekit_bn254_blackbox_solver]
+opt-level = 3
+
 # ProveKit has an additional `pattern` in the Whir R1CS proof which is used in debugging builds,
 # because this isn't serialized, we explicitly remove it here as WalletKit only uses serialized proofs.
 [profile.dev.package.provekit-common]

@@ -6,9 +6,12 @@ see [How the browser package works](architecture.md).
 
 ## Before you begin
 
-- Install Nix. The `wasm` devshell pins the Rust toolchain, the `wasm-bindgen`
-  CLI, Binaryen, and Bun. Without Nix, you can run the devshell in Docker with
+- Install Nix. The `wasm` devshell pins the Rust toolchain, the nightly for the
+  [threaded build](architecture.md#threaded-build), the `wasm-bindgen` CLI,
+  Binaryen, and Bun. Without Nix, you can run the devshell in Docker with
   `nix/docker.sh`; for details, see [Nix development environments](https://github.com/worldcoin/walletkit/blob/main/nix/README.md).
+  Outside the devshell, the build runs the nightly through rustup: install the
+  toolchain that `rust-toolchain-threads.toml` names, with `rust-src`.
 - To run the browser tests, install Google Chrome on the machine that runs them.
   Playwright drives the installed Chrome (the `chrome` channel), not its bundled
   Chromium, and neither the devshell nor the Docker wrapper provides Chrome.
@@ -49,6 +52,9 @@ nix develop .#wasm --command bun run --cwd web/walletkit test:browser
 The tests are in [`web/walletkit/tests`](https://github.com/worldcoin/walletkit/tree/main/web/walletkit/tests):
 
 - `browser.spec.ts` drives the built package in a page.
+- `threaded.spec.ts` drives the [threaded build](architecture.md#threaded-build).
+  Playwright serves the fixture twice: on port 4173, and on port 4174 with the
+  COOP and COEP headers of cross-origin isolation.
 - `types/consumer.ts` checks the public TypeScript API at compile time. To check
   that an invalid call doesn't compile, mark it with `// @ts-expect-error`.
 
