@@ -17,7 +17,7 @@ use world_id_core::{
 use world_id_flamingo::VerifierErrorCode;
 
 use super::{
-    billing_registration::{requested_credential, BillingRegistration},
+    billing_registration::{requested_credential, BillingRegistration, Requested},
     resolve_now, Authenticator,
 };
 use crate::error::WalletKitError;
@@ -233,14 +233,15 @@ impl std::fmt::Debug for EmbeddingSimilarityOutcome {
 impl Authenticator {
     /// The `issuer_schema_id` of the Credential that
     /// [`Self::generate_embedding_similarity_proof`] proves for `proof_request`: the first one the
-    /// request names that the holder has, as the request lists them in the RP's order of
-    /// preference. Read that Credential's image and binding for the proof.
+    /// request names that the holder has within the item's `genesis_issued_at_min` and
+    /// `expires_at_min`, as the request lists them in the RP's order of preference. Read that
+    /// Credential's image and binding for the proof.
     ///
     /// # Errors
     /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
     ///   request.
     /// - [`WalletKitError::UnfulfillableRequest`] if the holder has none of the Credentials the
-    ///   request names.
+    ///   request names within their date bounds.
     pub fn embedding_similarity_credential(
         &self,
         proof_request: &ProofRequest,
@@ -255,11 +256,7 @@ impl Authenticator {
         let now = resolve_now(now)?;
         Ok(requested_credential(
             self.stored_credentials(now)?,
-            proof_request
-                .0
-                .requests
-                .iter()
-                .map(|item| item.issuer_schema_id),
+            Requested::items(proof_request),
         )?
         .credential
         .issuer_schema_id)
@@ -289,7 +286,7 @@ impl Authenticator {
     ///   request, `billing_contract` is not an address or a Selfie Check binding does not hold
     ///   three AMPC shares.
     /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is one the
-    ///   request names. This is checked before any network call. The proof uses the first held,
+    ///   request names within its date bounds. This is checked before any network call. The proof uses the first held,
     ///   as [`Self::embedding_similarity_credential`] returns.
     /// - [`WalletKitError::BillingCapacityExhausted`] and other errors of the billing registration.
     /// - [`WalletKitError::Flamingo`] if the Flamingo exchange fails.
@@ -313,7 +310,7 @@ impl Authenticator {
         let request = &proof_request.0;
         let credential = requested_credential(
             self.stored_credentials(now)?,
-            request.requests.iter().map(|item| item.issuer_schema_id),
+            Requested::items(proof_request),
         )?;
 
         let binding = inputs.binding.into_core(&inputs.credential_image)?;

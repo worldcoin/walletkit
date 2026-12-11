@@ -68,7 +68,8 @@ Authenticator Assertion Token. The RP signs only the hash, so call
 
 A request names one or two Credentials, the PoH Credential and the Selfie Check
 Credential, in the RP's order of preference. The proof answers the first one the
-holder has: call `embedding_similarity_credential` to learn which, then read
+holder has that meets the item's `genesis_issued_at_min` and `expires_at_min`:
+call `embedding_similarity_credential` to learn which, then read
 that Credential's image. `generate_embedding_similarity_proof` takes the image
 as `credential_image` with the `binding` that ties the image to the
 Credential. For the PoH Credential, pass the PCP thumbnail and
