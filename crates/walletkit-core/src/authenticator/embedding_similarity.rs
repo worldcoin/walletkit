@@ -5,20 +5,24 @@ use std::sync::Arc;
 use alloy_core::primitives::Address;
 use backon::BackoffBuilder as _;
 use flamingo_verifier_client::VerifiedMatchResult;
-use flamingo_verifier_sealed_types::FailureReason;
 use world_id_core::{
-    primitives::billing::BillingWitness, EmbeddingSimilarityImages, FieldElement,
+    face_binding::{
+        FaceAmpcShare as CoreFaceAmpcShare, FaceAssociatedData,
+        FaceEmbedding as CoreFaceEmbedding,
+    },
+    primitives::{billing::BillingWitness, POH_ISSUER_SCHEMA_ID},
+    Credential, CredentialBinding, EmbeddingSimilarityImages, FieldElement,
     FlamingoResult, LabeledInput as CoreLabeledInput,
 };
-use world_id_flamingo::FlamingoToken;
+use world_id_flamingo::VerifierErrorCode;
 
 use super::{
-    billing_registration::{requested_credential, BillingRegistration},
+    billing_registration::{requested_credential, BillingRegistration, Requested},
     resolve_now, Authenticator,
 };
 use crate::error::WalletKitError;
 use crate::flamingo::{
-    EmbeddingSimilarityMatch, FlamingoDebugReport, FlamingoMatchRejection,
+    EmbeddingSimilarityExchange, EmbeddingSimilarityMatch, FlamingoMatchRejection,
     FlamingoMatcher,
 };
 use crate::primitives::ParseFromForeignBinding;
@@ -27,14 +31,15 @@ use crate::requests::{ProofRequest, ProofRequestType, ProofResponse};
 
 /// What the app supplies for a Proof of Embedding Similarity, besides the request.
 ///
-/// `WalletKit` keeps no Personal Custody Package, so the app reads the Credential image and its
-/// `hashes.json` from it for each proof.
+/// `WalletKit` keeps no custody package, so the app reads the Credential image and what binds it
+/// to the Credential from it for each proof.
 #[derive(uniffi::Record)]
 pub struct EmbeddingSimilarityInputs {
-    /// The PCP thumbnail that `hashes_json` lists.
+    /// The Credential image: the PCP thumbnail that `hashes.json` lists for the `PoH` Credential,
+    /// or the face custody package's `face_image.png` for the Selfie Check Credential.
     pub credential_image: Vec<u8>,
-    /// The PCP's Orb-signed `hashes.json`, to which the `PoH` Credential's claim 0 commits.
-    pub hashes_json: Vec<u8>,
+    /// What the requested Credential commits to, which binds `credential_image` to it.
+    pub binding: CredentialImageBinding,
     /// The live capture the pipeline compares, labeled as the pipeline's `live_capture` input,
     /// e.g. `live_frame`. It is the one to send the RP when the request asks for it
     /// (`EmbeddingSimilarityRequest::return_live_capture`).
@@ -54,6 +59,100 @@ impl std::fmt::Debug for EmbeddingSimilarityInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbeddingSimilarityInputs")
             .finish_non_exhaustive()
+    }
+}
+
+/// How the requested Credential commits to the Credential image (WIP-202 §4.1).
+#[derive(uniffi::Enum)]
+pub enum CredentialImageBinding {
+    /// The `PoH` Credential, whose claim 0 commits to the PCP's `hashes.json`.
+    Orb {
+        /// The PCP's Orb-signed `hashes.json`, which lists the thumbnail.
+        hashes_json: Vec<u8>,
+    },
+    /// The Selfie Check Credential, whose `associated_data_hash` commits to the face custody
+    /// package.
+    SelfieCheck {
+        /// The face custody package, besides its face image.
+        enrollment: SelfieCheckEnrollment,
+    },
+}
+
+/// The face custody package of a Selfie Check Credential, besides its `face_image.png`, which is
+/// the Credential image.
+#[derive(uniffi::Record)]
+pub struct SelfieCheckEnrollment {
+    /// The face embeddings, in the Credential's order.
+    pub embeddings: Vec<FaceEmbedding>,
+    /// The enrollment capture's identifier.
+    pub capture_id: String,
+    /// The enrollment capture's time, in Unix seconds.
+    pub captured_at: u64,
+    /// The three AMPC shares of the face, in the Credential's order.
+    pub shares: Vec<FaceAmpcShare>,
+}
+
+/// One face embedding of a Selfie Check enrollment, with its metadata.
+#[derive(uniffi::Record)]
+pub struct FaceEmbedding {
+    /// The encoded embedding.
+    pub embedding: String,
+    /// The embedding type.
+    pub embedding_type: String,
+    /// The embedding version.
+    pub embedding_version: String,
+    /// The inference backend that computed the embedding.
+    pub embedding_inference_backend: String,
+}
+
+/// One AMPC share of the face of a Selfie Check enrollment.
+#[derive(uniffi::Record)]
+pub struct FaceAmpcShare {
+    /// The share format version.
+    pub version: String,
+    /// The encoded share.
+    pub share_data: String,
+}
+
+impl CredentialImageBinding {
+    /// The binding of the Credential that commits to `credential_image`.
+    fn into_core(
+        self,
+        credential_image: &[u8],
+    ) -> Result<CredentialBinding, WalletKitError> {
+        let enrollment = match self {
+            Self::Orb { hashes_json } => {
+                return Ok(CredentialBinding::Orb { hashes_json })
+            }
+            Self::SelfieCheck { enrollment } => enrollment,
+        };
+        let shares: [FaceAmpcShare; 3] =
+            enrollment
+                .shares
+                .try_into()
+                .map_err(|_| WalletKitError::InvalidInput {
+                    attribute: "shares".to_string(),
+                    reason: "must hold three AMPC shares".to_string(),
+                })?;
+        Ok(CredentialBinding::SelfieCheck(FaceAssociatedData {
+            embeddings: enrollment
+                .embeddings
+                .into_iter()
+                .map(|embedding| CoreFaceEmbedding {
+                    embedding: embedding.embedding,
+                    embedding_type: embedding.embedding_type,
+                    embedding_version: embedding.embedding_version,
+                    embedding_inference_backend: embedding.embedding_inference_backend,
+                })
+                .collect(),
+            face_image_png: credential_image.to_vec(),
+            capture_id: enrollment.capture_id,
+            captured_at: enrollment.captured_at,
+            shares: shares.map(|share| CoreFaceAmpcShare {
+                version: share.version,
+                share_data: share.share_data,
+            }),
+        }))
     }
 }
 
@@ -85,30 +184,89 @@ impl From<LabeledInput> for CoreLabeledInput {
 }
 
 /// The outcome of a Proof of Embedding Similarity.
-#[derive(Debug, uniffi::Enum)]
+///
+/// A `debug_report` holds Engine-defined bytes that may describe biometric data. It must not be
+/// forwarded without the user's explicit consent, and then only to the Engine Provider.
+#[derive(uniffi::Enum)]
 pub enum EmbeddingSimilarityOutcome {
     /// The Engine passed and the proof was generated.
     Proven {
         /// The response for the RP.
         response: Arc<ProofResponse>,
-        /// Engine diagnostics, not covered by the proof.
-        debug_report: FlamingoDebugReport,
+        /// Engine diagnostics, if the Engine produced any. The proof does not cover them.
+        debug_report: Option<Vec<u8>>,
     },
     /// The Verifier reported a rejection, so no proof was generated.
     Rejected {
-        /// Structured input or biometric rejection.
+        /// Why the Verifier or the Engine rejected the request.
         reason: FlamingoMatchRejection,
-        /// Engine diagnostics, if produced before rejection.
-        debug_report: FlamingoDebugReport,
+        /// Engine diagnostics, if the Engine ran and produced any.
+        debug_report: Option<Vec<u8>>,
     },
+}
+
+/// Omits the debug report, which may describe biometric data.
+impl std::fmt::Debug for EmbeddingSimilarityOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Proven {
+                response,
+                debug_report,
+            } => f
+                .debug_struct("Proven")
+                .field("response", response)
+                .field("has_debug_report", &debug_report.is_some())
+                .finish(),
+            Self::Rejected {
+                reason,
+                debug_report,
+            } => f
+                .debug_struct("Rejected")
+                .field("reason", reason)
+                .field("has_debug_report", &debug_report.is_some())
+                .finish(),
+        }
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Authenticator {
+    /// The `issuer_schema_id` of the Credential that
+    /// [`Self::generate_embedding_similarity_proof`] proves for `proof_request`: the first one the
+    /// request names that the holder has within the item's `genesis_issued_at_min` and
+    /// `expires_at_min`, as the request lists them in the RP's order of preference. Read that
+    /// Credential's image and binding for the proof.
+    ///
+    /// # Errors
+    /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
+    ///   request.
+    /// - [`WalletKitError::UnfulfillableRequest`] if the holder has none of the Credentials the
+    ///   request names within their date bounds.
+    pub fn embedding_similarity_credential(
+        &self,
+        proof_request: &ProofRequest,
+        now: Option<u64>,
+    ) -> Result<u64, WalletKitError> {
+        if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
+            return Err(WalletKitError::InvalidInput {
+                attribute: "proof_type".to_string(),
+                reason: "must be embedding_similarity".to_string(),
+            });
+        }
+        let now = resolve_now(now)?;
+        Ok(requested_credential(
+            self.stored_credentials(now)?,
+            Requested::items(proof_request),
+        )?
+        .credential
+        .issuer_schema_id)
+    }
+
     /// Generates a Proof of Embedding Similarity (WIP-202) for `proof_request`.
     ///
-    /// If `billing_contract` bills the request's RP, the World ID first registers with it
-    /// (WIP-107), unless a registration is cached. `matcher` then compares the Credential image,
+    /// If `billing_contract` bills the request's RP and the request asks for the `PoH` Credential,
+    /// the World ID first registers with it (WIP-107), unless a registration is cached. A request
+    /// for the Selfie Check Credential is not billed. `matcher` then compares the Credential image,
     /// the live capture and the challenge on an attested Flamingo Verifier, at the strictness the
     /// request sets and with the first pipeline of the attested release that takes the captures'
     /// labels, and the proof is generated from its token. The session's `r` seed is cached like
@@ -117,17 +275,19 @@ impl Authenticator {
     /// # Arguments
     /// * `proof_request` — the RP's Proof of Embedding Similarity request.
     /// * `matcher` — a Flamingo Verifier client with a trusted Engine Provider.
-    /// * `inputs` — the PCP's Credential image and `hashes.json`, the labeled live capture and
-    ///   evidence, and the challenge, if the request has one.
+    /// * `inputs` — the Credential image and what binds it to the requested Credential, the
+    ///   labeled live capture and evidence, and the challenge, if the request has one.
     /// * `billing_contract` — the environment's WIP-107 Billing Contract (see
     ///   `Environment::billing_contract_address`), or `None` to bill no RP.
     /// * `now` — the current Unix time in seconds; the system clock if `None`.
     ///
     /// # Errors
     /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
-    ///   request or `billing_contract` is not an address.
-    /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is the one the
-    ///   request asks for. This is checked before any network call.
+    ///   request, `billing_contract` is not an address or a Selfie Check binding does not hold
+    ///   three AMPC shares.
+    /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is one the
+    ///   request names within its date bounds. This is checked before any network call. The proof uses the first held,
+    ///   as [`Self::embedding_similarity_credential`] returns.
     /// - [`WalletKitError::BillingCapacityExhausted`] and other errors of the billing registration.
     /// - [`WalletKitError::Flamingo`] if the Flamingo exchange fails.
     /// - Other errors if the inclusion proof, the OPRF Nodes or proof generation fail.
@@ -146,15 +306,20 @@ impl Authenticator {
                 reason: "must be embedding_similarity".to_string(),
             });
         }
-        let billing_contract = billing_contract
-            .map(|address| Address::parse_from_ffi(&address, "billing_contract"))
-            .transpose()?;
         let now = resolve_now(now)?;
         let request = &proof_request.0;
         let credential = requested_credential(
             self.stored_credentials(now)?,
-            request.requests.first().map(|item| item.issuer_schema_id),
+            Requested::items(proof_request),
         )?;
+
+        let binding = inputs.binding.into_core(&inputs.credential_image)?;
+        // The Billing Contract registers only the PoH Credential (WIP-107), and the Flamingo
+        // Verifier bills no other.
+        let billing_contract = billing_contract
+            .filter(|_| credential.credential.issuer_schema_id == POH_ISSUER_SCHEMA_ID)
+            .map(|address| Address::parse_from_ffi(&address, "billing_contract"))
+            .transpose()?;
 
         let billing = match billing_contract {
             Some(billing_contract) => {
@@ -177,6 +342,8 @@ impl Authenticator {
                 &BilledExchange {
                     proof_request,
                     matcher,
+                    credential: &credential.credential,
+                    binding: &binding,
                     images: &images,
                     billing_contract,
                     fixed_now,
@@ -188,27 +355,24 @@ impl Authenticator {
             VerifiedMatchResult::Success {
                 verified,
                 debug_report,
-            } => (verified, debug_report),
-            VerifiedMatchResult::Failed {
-                reason,
-                debug_report,
-            } => {
+            } => (*verified, debug_report),
+            VerifiedMatchResult::VerifierError(code) => {
                 return Ok(EmbeddingSimilarityOutcome::Rejected {
-                    reason: reason.into(),
-                    debug_report: debug_report.into(),
+                    reason: code.into(),
+                    debug_report: None,
+                })
+            }
+            VerifiedMatchResult::EngineError { code, debug_report } => {
+                return Ok(EmbeddingSimilarityOutcome::Rejected {
+                    reason: FlamingoMatchRejection::from_engine_error(code),
+                    debug_report,
                 })
             }
         };
         let flamingo = FlamingoResult {
-            token: FlamingoToken::from_cwt(&verified.statement.token).map_err(
-                |error| WalletKitError::Generic {
-                    error: format!(
-                        "the verified Flamingo Token does not decode: {error}"
-                    ),
-                },
-            )?,
+            token: verified.token,
             verifier_key: verified.verifier_key,
-            signing_key_attestation: verified.statement.signing_key_attestation.into(),
+            signing_key_attestation: verified.signing_key_attestation.into(),
             nonce_salt: exchanged.nonce_salt,
             commitments: exchanged.commitments,
         };
@@ -219,7 +383,7 @@ impl Authenticator {
             request,
             &flamingo,
             &credential,
-            &inputs.hashes_json,
+            &binding,
             billing.as_ref(),
             Some(account_inclusion_proof),
             session_id_r_seed,
@@ -229,7 +393,7 @@ impl Authenticator {
 
         Ok(EmbeddingSimilarityOutcome::Proven {
             response: Arc::new(result.proof_response.into()),
-            debug_report: debug_report.into(),
+            debug_report,
         })
     }
 }
@@ -242,6 +406,8 @@ const UNREGISTERED_RETRIES: u32 = 2;
 struct BilledExchange<'a> {
     proof_request: &'a ProofRequest,
     matcher: &'a FlamingoMatcher,
+    credential: &'a Credential,
+    binding: &'a CredentialBinding,
     images: &'a EmbeddingSimilarityImages,
     billing_contract: Option<Address>,
     fixed_now: Option<u64>,
@@ -282,19 +448,21 @@ impl Authenticator {
             // A registration can take minutes, so each request's expiry starts from a fresh clock.
             let matched = exchange
                 .matcher
-                .match_embedding_similarity(
-                    &exchange.proof_request.0,
-                    exchange.images,
+                .match_embedding_similarity(&EmbeddingSimilarityExchange {
+                    proof_request: &exchange.proof_request.0,
+                    credential: exchange.credential,
+                    binding: exchange.binding,
+                    images: exchange.images,
                     billing_nullifier,
-                    resolve_now(exchange.fixed_now)?,
-                )
+                    now: resolve_now(exchange.fixed_now)?,
+                })
                 .await?;
-            let (VerifiedMatchResult::Failed { reason, .. }, Some(billing_contract)) =
+            let (VerifiedMatchResult::VerifierError(reason), Some(billing_contract)) =
                 (&matched.result, exchange.billing_contract)
             else {
                 return Ok((matched, billing));
             };
-            match recoveries.next(reason) {
+            match recoveries.next(*reason) {
                 BillingRecovery::Resend => {
                     tracing::warn!(
                         %rp_id,
@@ -330,8 +498,8 @@ impl Authenticator {
                 BillingRecovery::Stop => {
                     if matches!(
                         reason,
-                        FailureReason::BillingNullifierRequired
-                            | FailureReason::BillingUnregistered
+                        VerifierErrorCode::BillingNullifierRequired
+                            | VerifierErrorCode::BillingUnregistered
                     ) {
                         tracing::warn!(
                             %rp_id,
@@ -393,15 +561,15 @@ impl BillingRecoveries {
     }
 
     /// The recovery from `reason`, recorded as taken.
-    const fn next(&mut self, reason: &FailureReason) -> BillingRecovery {
+    const fn next(&mut self, reason: VerifierErrorCode) -> BillingRecovery {
         let recovery = match reason {
-            FailureReason::BillingUnregistered
+            VerifierErrorCode::BillingUnregistered
                 if self.unregistered < UNREGISTERED_RETRIES =>
             {
                 BillingRecovery::Resend
             }
-            FailureReason::BillingNullifierRequired
-            | FailureReason::BillingUnregistered
+            VerifierErrorCode::BillingNullifierRequired
+            | VerifierErrorCode::BillingUnregistered
                 if !self.request_spent =>
             {
                 BillingRecovery::RegisterAgain
@@ -422,19 +590,90 @@ impl BillingRecoveries {
 
 #[cfg(test)]
 mod tests {
-    use flamingo_verifier_sealed_types::{ComparisonRole, FailureReason};
+    use world_id_flamingo::VerifierErrorCode;
 
-    use super::{BillingRecoveries, BillingRecovery, UNREGISTERED_RETRIES};
+    use world_id_core::CredentialBinding;
+
+    use super::{
+        BillingRecoveries, BillingRecovery, CredentialImageBinding, FaceAmpcShare,
+        FaceEmbedding, SelfieCheckEnrollment, UNREGISTERED_RETRIES,
+    };
+    use crate::error::WalletKitError;
+
+    fn selfie_check(shares: usize) -> CredentialImageBinding {
+        CredentialImageBinding::SelfieCheck {
+            enrollment: SelfieCheckEnrollment {
+                embeddings: vec![FaceEmbedding {
+                    embedding: "AAECAw==".to_string(),
+                    embedding_type: "facenet".to_string(),
+                    embedding_version: "1.0".to_string(),
+                    embedding_inference_backend: "onnx".to_string(),
+                }],
+                capture_id: "capture".to_string(),
+                captured_at: 1_700_000_000,
+                shares: (0..shares)
+                    .map(|share| FaceAmpcShare {
+                        version: "1.0".to_string(),
+                        share_data: format!("share {share}"),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_selfie_check_binding_commits_to_the_credential_image() {
+        let CredentialBinding::SelfieCheck(face) =
+            selfie_check(3).into_core(b"face image").unwrap()
+        else {
+            panic!("expected a Selfie Check binding");
+        };
+        assert_eq!(face.face_image_png, b"face image");
+        assert_eq!(face.embeddings[0].embedding_type, "facenet");
+        assert_eq!(face.capture_id, "capture");
+        assert_eq!(face.captured_at, 1_700_000_000);
+        assert_eq!(
+            face.shares
+                .each_ref()
+                .map(|share| share.share_data.as_str()),
+            ["share 0", "share 1", "share 2"]
+        );
+        face.associated_data_hash()
+            .expect("the enrollment hashes to the Credential's commitment");
+    }
+
+    #[test]
+    fn a_selfie_check_binding_needs_three_shares() {
+        for shares in [0, 2, 4] {
+            assert!(matches!(
+                selfie_check(shares).into_core(b"face image"),
+                Err(WalletKitError::InvalidInput { attribute, .. }) if attribute == "shares"
+            ));
+        }
+    }
+
+    #[test]
+    fn an_orb_binding_keeps_the_hashes_json() {
+        let binding = CredentialImageBinding::Orb {
+            hashes_json: b"{}".to_vec(),
+        };
+        assert_eq!(
+            binding.into_core(b"thumbnail").unwrap(),
+            CredentialBinding::Orb {
+                hashes_json: b"{}".to_vec()
+            }
+        );
+    }
 
     /// Replays the recoveries `match_billed` takes for a Verifier that rejects every request with
     /// `reason`, starting from a request that has not registered, returning them in order.
-    fn recoveries(reason: &FailureReason) -> Vec<BillingRecovery> {
+    fn recoveries(reason: VerifierErrorCode) -> Vec<BillingRecovery> {
         recoveries_from(BillingRecoveries::new(false), reason)
     }
 
     fn recoveries_from(
         mut recoveries: BillingRecoveries,
-        reason: &FailureReason,
+        reason: VerifierErrorCode,
     ) -> Vec<BillingRecovery> {
         std::iter::from_fn(|| match recoveries.next(reason) {
             BillingRecovery::Stop => None,
@@ -449,7 +688,7 @@ mod tests {
 
         assert_eq!(UNREGISTERED_RETRIES, 2);
         assert_eq!(
-            recoveries(&FailureReason::BillingUnregistered),
+            recoveries(VerifierErrorCode::BillingUnregistered),
             [Resend, Resend, RegisterAgain, Resend, Resend],
             "at most six requests, with one registration"
         );
@@ -460,14 +699,14 @@ mod tests {
         assert_eq!(
             recoveries_from(
                 BillingRecoveries::new(true),
-                &FailureReason::BillingUnregistered
+                VerifierErrorCode::BillingUnregistered
             ),
             [BillingRecovery::Resend, BillingRecovery::Resend],
             "registering again would reuse the request's nonce"
         );
         assert!(recoveries_from(
             BillingRecoveries::new(true),
-            &FailureReason::BillingNullifierRequired
+            VerifierErrorCode::BillingNullifierRequired
         )
         .is_empty());
     }
@@ -475,7 +714,7 @@ mod tests {
     #[test]
     fn registers_once_when_the_verifier_bills_an_rp_the_snapshot_did_not() {
         assert_eq!(
-            recoveries(&FailureReason::BillingNullifierRequired),
+            recoveries(VerifierErrorCode::BillingNullifierRequired),
             [BillingRecovery::RegisterAgain]
         );
     }
@@ -483,12 +722,11 @@ mod tests {
     #[test]
     fn returns_every_other_rejection_to_the_app() {
         for reason in [
-            FailureReason::MatchBelowThreshold(ComparisonRole::OrbSelfie),
-            FailureReason::Replayed,
-            FailureReason::Expired,
-            FailureReason::Internal,
+            VerifierErrorCode::MalformedRequest,
+            VerifierErrorCode::Replay,
+            VerifierErrorCode::Expired,
         ] {
-            assert!(recoveries(&reason).is_empty(), "{reason:?}");
+            assert!(recoveries(reason).is_empty(), "{reason:?}");
         }
     }
 }

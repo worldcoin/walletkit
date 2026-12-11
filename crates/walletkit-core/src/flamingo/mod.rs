@@ -25,19 +25,16 @@
 mod engine;
 mod errors;
 mod integrity;
-mod types;
 
 pub use engine::FlamingoEngineProvider;
 pub use errors::{
-    FlamingoComparison, FlamingoError, FlamingoImageFailureReason, FlamingoImageRole,
-    FlamingoInputFailureKind, FlamingoInputFailureReason, FlamingoMatchRejection,
-    FlamingoResponseStage, FlamingoValidationTarget,
+    FlamingoError, FlamingoInputFailureKind, FlamingoMatchRejection,
+    FlamingoResponseStage,
 };
 pub use integrity::{
     RequestDigestSigner, RequestIntegrityError, RequestIntegrityPlatform,
     RequestIntegrityProvider, RequestIntegritySession,
 };
-pub use types::FlamingoDebugReport;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -60,7 +57,8 @@ use tokio::sync::OnceCell;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use world_id_core::{
     primitives::{ProofRequest as CoreProofRequest, ProofType as CoreProofType},
-    AuthenticatorError, EmbeddingSimilarityImages, FieldElement,
+    AuthenticatorError, Credential, CredentialBinding, EmbeddingSimilarityImages,
+    FieldElement,
 };
 use world_id_flamingo::PayloadCommitments;
 
@@ -265,8 +263,9 @@ impl FlamingoMatcher {
     /// - Chooses the first WIP-202 pipeline of the attested release, which the trusted Engine
     ///   Provider must have signed, that offers the request's strictness, has at most 8 response
     ///   slots and takes the labels of `images`.
-    /// - Builds the request for that pipeline with a fresh `nonce`, encrypts it to the enclave's
-    ///   attested public key and sends it over the same session.
+    /// - Checks that the Credential commits to its binding, builds the request for that pipeline
+    ///   with a fresh `nonce`, encrypts it to the enclave's attested public key and sends it over
+    ///   the same session.
     /// - Decrypts the result and, on success, verifies the Flamingo Token's signature, its
     ///   signing-key attestation and that its claims match the request.
     ///
@@ -286,10 +285,7 @@ impl FlamingoMatcher {
     /// failures are returned as typed [`FlamingoError`] variants.
     pub(crate) async fn match_embedding_similarity(
         &self,
-        proof_request: &CoreProofRequest,
-        images: &EmbeddingSimilarityImages,
-        billing_nullifier: FieldElement,
-        now: u64,
+        exchange: &EmbeddingSimilarityExchange<'_>,
     ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
         let engine_provider = self.engine_provider.as_deref().ok_or_else(|| {
             FlamingoError::Configuration(
@@ -297,17 +293,8 @@ impl FlamingoMatcher {
                     .to_string(),
             )
         })?;
-        match_embedding_similarity(
-            self.client().await?,
-            engine_provider,
-            &EmbeddingSimilarityExchange {
-                proof_request,
-                images,
-                billing_nullifier,
-                now,
-            },
-        )
-        .await
+        match_embedding_similarity(self.client().await?, engine_provider, exchange)
+            .await
     }
 
     /// A copy of this configuration that has not opened a client yet.
@@ -462,11 +449,17 @@ fn matcher_config(
 }
 
 /// What a Proof of Embedding Similarity exchange sends, before the attested release is known.
-struct EmbeddingSimilarityExchange<'a> {
-    proof_request: &'a CoreProofRequest,
-    images: &'a EmbeddingSimilarityImages,
-    billing_nullifier: FieldElement,
-    now: u64,
+pub(crate) struct EmbeddingSimilarityExchange<'a> {
+    pub proof_request: &'a CoreProofRequest,
+    /// The Credential the request asks for.
+    pub credential: &'a Credential,
+    /// What `credential` commits to, which binds it to `images.credential_image`.
+    pub binding: &'a CredentialBinding,
+    pub images: &'a EmbeddingSimilarityImages,
+    /// The WIP-107 billing nullifier registered for the RP, or `0` for an RP that is not billed.
+    pub billing_nullifier: FieldElement,
+    /// The current Unix time in seconds.
+    pub now: u64,
 }
 
 /// The Verifier's result for one Proof of Embedding Similarity request.
@@ -491,8 +484,12 @@ async fn match_embedding_similarity<C: MatchClient>(
         ));
     };
     check_entry_budget(exchange.images)?;
-    let request_timeout = engine_provider
-        .embedding_similarity_timeout(params.strictness, exchange.images);
+    let issuer_schema_id = exchange.credential.issuer_schema_id;
+    let request_timeout = engine_provider.embedding_similarity_timeout(
+        issuer_schema_id,
+        params.strictness,
+        exchange.images,
+    );
     let mut reassigned = false;
 
     loop {
@@ -503,6 +500,7 @@ async fn match_embedding_similarity<C: MatchClient>(
             .ok_or(FlamingoError::NoSupportedEngine)?;
         let pipeline = engine::embedding_similarity_pipelines(
             release,
+            issuer_schema_id,
             params.strictness,
             exchange.images,
         )
@@ -511,6 +509,8 @@ async fn match_embedding_similarity<C: MatchClient>(
         // Each request gets a fresh `nonce`, so the Verifier never sees one twice (WIP-201 §4.6).
         let attempt = world_id_core::flamingo_request(
             exchange.proof_request,
+            exchange.credential,
+            exchange.binding,
             release,
             pipeline.pipeline_id,
             exchange.images.clone(),
@@ -642,13 +642,12 @@ mod tests {
     use flamingo_verifier_client::{
         Error as ClientError, VerifiedMatch, VerifiedMatchResult as MatchResult,
     };
-    use flamingo_verifier_sealed_types::{
-        AttestedStatement, DebugReport, FailureReason, Request as MatchRequest,
-    };
-    use world_id_flamingo::FlamingoClaims;
+    use flamingo_verifier_sealed_types::Request as MatchRequest;
+    use world_id_flamingo::{FlamingoClaims, FlamingoToken, VerifierErrorCode};
 
     use world_id_core::{
-        primitives::ProofType, EmbeddingSimilarityImages, FieldElement,
+        primitives::{ProofType, POH_ISSUER_SCHEMA_ID},
+        Credential, CredentialBinding, EmbeddingSimilarityImages, FieldElement,
     };
 
     use super::engine::tests::{
@@ -805,29 +804,28 @@ mod tests {
         Arc::new(engines())
     }
 
-    fn verified(debug_report: DebugReport) -> MatchResult {
+    fn verified() -> MatchResult {
         let zero = FieldElement::ZERO;
+        let claims = FlamingoClaims {
+            now: 0,
+            entry_hashes: [zero; 4],
+            aud: zero,
+            nonce: zero,
+            aat: None,
+            engine_config_hash: zero,
+            pipeline_type: zero,
+            strictness: 2,
+            billing_nullifier: zero,
+        };
+        let verifier_key = world_id_core::EdDSAPrivateKey::from_bytes([7; 32]);
         MatchResult::Success {
             verified: Box::new(VerifiedMatch {
-                statement: AttestedStatement {
-                    token: b"signed-token".to_vec(),
-                    signing_key_attestation: b"signing-key-attestation".to_vec(),
-                },
-                claims: FlamingoClaims {
-                    now: 0,
-                    entry_hashes: [zero; 4],
-                    aud: zero,
-                    nonce: zero,
-                    aat: None,
-                    engine_config_hash: zero,
-                    pipeline_type: zero,
-                    strictness: 2,
-                    billing_nullifier: zero,
-                },
-                verifier_key: world_id_core::EdDSAPrivateKey::from_bytes([7; 32])
-                    .public(),
+                token: FlamingoToken::sign(claims, &verifier_key).unwrap(),
+                signing_key_attestation: b"signing-key-attestation".to_vec(),
+                claims,
+                verifier_key: verifier_key.public(),
             }),
-            debug_report,
+            debug_report: None,
         }
     }
 
@@ -847,6 +845,23 @@ mod tests {
 
     fn frame() -> EmbeddingSimilarityImages {
         images("live_frame", &[])
+    }
+
+    /// The PCP `hashes.json` that the fixture `PoH` Credential commits to.
+    fn binding() -> CredentialBinding {
+        CredentialBinding::Orb {
+            hashes_json: br#"{"thumbnail.png":"00"}"#.to_vec(),
+        }
+    }
+
+    fn credential() -> Credential {
+        let CredentialBinding::Orb { hashes_json } = binding() else {
+            unreachable!("the fixture binding is an Orb binding");
+        };
+        Credential::new()
+            .issuer_schema_id(POH_ISSUER_SCHEMA_ID)
+            .claim(0, &hashes_json)
+            .unwrap()
     }
 
     /// The fixture request at `strictness`.
@@ -879,6 +894,8 @@ mod tests {
             engine_provider,
             &EmbeddingSimilarityExchange {
                 proof_request: &request_at(strictness),
+                credential: &credential(),
+                binding: &binding(),
                 images,
                 billing_nullifier: 11u64.into(),
                 now: NOW,
@@ -890,56 +907,53 @@ mod tests {
     /// Runs the fixture exchange on `matcher`.
     async fn run(matcher: &FlamingoMatcher) -> Result<(), FlamingoError> {
         matcher
-            .match_embedding_similarity(
-                &request_at(2),
-                &frame(),
-                FieldElement::ZERO,
-                NOW,
-            )
+            .match_embedding_similarity(&EmbeddingSimilarityExchange {
+                proof_request: &request_at(2),
+                credential: &credential(),
+                binding: &binding(),
+                images: &frame(),
+                billing_nullifier: FieldElement::ZERO,
+                now: NOW,
+            })
             .await
             .map(|_| ())
     }
 
     #[test]
     fn returns_typed_sealed_rejections() {
-        use flamingo_verifier_sealed_types::{
-            ImageFailureReason, ImageRole, ValidationTarget,
-        };
-
-        for (reason, expected) in [
+        for (code, expected) in [
             (
-                FailureReason::ImageRejected {
-                    image: ImageRole::LiveSelfie,
-                    reason: ImageFailureReason::EyesClosed,
-                    target: Some(ValidationTarget::Image),
-                },
-                FlamingoMatchRejection::ImageRejected {
-                    image: super::FlamingoImageRole::LiveSelfie,
-                    reason: super::FlamingoImageFailureReason::EyesClosed,
-                    target: Some(super::FlamingoValidationTarget::Image),
-                },
+                VerifierErrorCode::MalformedRequest,
+                FlamingoMatchRejection::MalformedRequest,
+            ),
+            (VerifierErrorCode::Expired, FlamingoMatchRejection::Expired),
+            (VerifierErrorCode::Replay, FlamingoMatchRejection::Replayed),
+            (
+                VerifierErrorCode::BillingNullifierRequired,
+                FlamingoMatchRejection::BillingNullifierRequired,
             ),
             (
-                FailureReason::UnsupportedPipeline,
-                FlamingoMatchRejection::UnsupportedPipeline,
+                VerifierErrorCode::BillingUnregistered,
+                FlamingoMatchRejection::BillingUnregistered,
             ),
-            (FailureReason::Expired, FlamingoMatchRejection::Expired),
+        ] {
+            assert_eq!(FlamingoMatchRejection::from(code), expected);
+        }
+        for (code, expected) in [
             (
-                FailureReason::RequestTooLarge,
-                FlamingoMatchRejection::RequestTooLarge,
-            ),
-            (FailureReason::Replayed, FlamingoMatchRejection::Replayed),
-            (
-                FailureReason::EngineTimeout,
+                world_id_flamingo::ENGINE_TIMEOUT,
                 FlamingoMatchRejection::EngineTimeout,
             ),
             (
-                FailureReason::AatRejected,
-                FlamingoMatchRejection::AatRejected,
+                0x0001,
+                FlamingoMatchRejection::EngineRejected { code: 0x0001 },
             ),
-            (FailureReason::Internal, FlamingoMatchRejection::Internal),
+            (
+                world_id_flamingo::UNLISTED_ERROR,
+                FlamingoMatchRejection::EngineRejected { code: 0xFFFF },
+            ),
         ] {
-            assert_eq!(FlamingoMatchRejection::from(reason), expected);
+            assert_eq!(FlamingoMatchRejection::from_engine_error(code), expected);
         }
     }
 
@@ -1399,7 +1413,7 @@ mod tests {
 
     #[tokio::test]
     async fn embedding_similarity_runs_the_attested_trusted_release() {
-        let client = FakeClient::new([Ok(verified(DebugReport::NotProduced))]);
+        let client = FakeClient::new([Ok(verified())]);
 
         let matched = match_embedding_with(&client, &engines(), 2, &frame())
             .await
@@ -1451,10 +1465,7 @@ mod tests {
                 pipeline(2, ILLUMINATED, &slots),
             ]),
         );
-        let client = FakeClient::with_release(
-            release_hash,
-            [Ok(verified(DebugReport::NotProduced))],
-        );
+        let client = FakeClient::with_release(release_hash, [Ok(verified())]);
         let lightguard = images("illuminated_frame", &["unilluminated_frame"]);
 
         match_embedding_with(&client, &provider_of(&[&manifest]), 1, &lightguard)
@@ -1511,6 +1522,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embedding_similarity_sends_the_face_image_to_a_selfie_check_pipeline() {
+        use world_id_core::{
+            face_binding::{FaceAmpcShare, FaceAssociatedData, FaceEmbedding},
+            primitives::SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        };
+        use world_id_proof::embedding_similarity_proof::FACE_PIPELINE_TYPE;
+
+        let slots = [200, 400, 800];
+        let mut face_pipeline = pipeline(2, LIVE_FRAME, &slots);
+        face_pipeline["type"] = FACE_PIPELINE_TYPE.into();
+        face_pipeline["inputs"][0]["role"] = "credential_image".into();
+        let (manifest, release_hash) = manifest_with_pipelines(
+            ISS,
+            ENGINE_HASH,
+            "release-1",
+            &serde_json::json!([pipeline(1, LIVE_FRAME, &slots), face_pipeline]),
+        );
+        let client = FakeClient::with_release(release_hash, [Ok(verified())]);
+        let mut proof_request = request_at(2);
+        proof_request.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+        let share = |data: &str| FaceAmpcShare {
+            version: "1.0".into(),
+            share_data: data.into(),
+        };
+        let face = FaceAssociatedData {
+            embeddings: vec![FaceEmbedding {
+                embedding: "AAECAw==".into(),
+                embedding_type: "facenet".into(),
+                embedding_version: "1.0".into(),
+                embedding_inference_backend: "onnx".into(),
+            }],
+            face_image_png: frame().credential_image,
+            capture_id: "capture".into(),
+            captured_at: NOW,
+            shares: [share("MA=="), share("MQ=="), share("Mg==")],
+        };
+        let credential = Credential {
+            associated_data_commitment: face.associated_data_hash().unwrap(),
+            ..Credential::new().issuer_schema_id(SELFIE_CHECK_ISSUER_SCHEMA_ID)
+        };
+
+        match_embedding_similarity(
+            &client,
+            &provider_of(&[&manifest]),
+            &EmbeddingSimilarityExchange {
+                proof_request: &proof_request,
+                credential: &credential,
+                binding: &CredentialBinding::SelfieCheck(face),
+                images: &frame(),
+                billing_nullifier: FieldElement::ZERO,
+                now: NOW,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(client.sent(), [(2, 2, release_hash)]);
+        let payload = client.requests.lock().unwrap()[0].payload().unwrap();
+        assert_eq!(payload.entries[0], Some(b"credential image".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn embedding_similarity_refuses_a_credential_not_committing_to_its_binding() {
+        let client = FakeClient::new([]);
+        let other_package = CredentialBinding::Orb {
+            hashes_json: br#"{"thumbnail.png":"01"}"#.to_vec(),
+        };
+        let result = match_embedding_similarity(
+            &client,
+            &engines(),
+            &EmbeddingSimilarityExchange {
+                proof_request: &request_at(2),
+                credential: &credential(),
+                binding: &other_package,
+                images: &frame(),
+                billing_nullifier: FieldElement::ZERO,
+                now: NOW,
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(FlamingoError::InvalidInput { .. })));
+        assert!(client.sent().is_empty(), "no entry may be sent");
+    }
+
+    #[tokio::test]
     async fn embedding_similarity_refuses_a_pipeline_with_too_many_response_slots() {
         let (manifest, release_hash) = manifest(ENGINE_HASH, 9, "release-1");
         let client = FakeClient::with_release(release_hash, []);
@@ -1562,10 +1658,8 @@ mod tests {
 
     #[tokio::test]
     async fn embedding_similarity_reassigns_exactly_once() {
-        let client = FakeClient::new([
-            Err(ClientError::ReassignRequired),
-            Ok(verified(DebugReport::NotProduced)),
-        ]);
+        let client =
+            FakeClient::new([Err(ClientError::ReassignRequired), Ok(verified())]);
         assert!(match_embedding(&client, &frame()).await.is_ok());
         assert_eq!(client.assignments.load(Ordering::Relaxed), 2);
         let requests = client.requests.lock().unwrap().clone();
@@ -1591,10 +1685,7 @@ mod tests {
         let (b, release_b) = manifest(ENGINE_HASH, 2, "release-1");
         let mut client = FakeClient::with_release(
             release_a,
-            [
-                Err(ClientError::ReassignRequired),
-                Ok(verified(DebugReport::NotProduced)),
-            ],
+            [Err(ClientError::ReassignRequired), Ok(verified())],
         );
         client.reassigned_release = Some(release_b);
 

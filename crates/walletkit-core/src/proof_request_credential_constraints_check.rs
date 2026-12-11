@@ -157,6 +157,10 @@ pub fn check_credentials_against_proof_request(
     }
 
     let is_satisfied = match &request.0.constraints {
+        // A Proof of Embedding Similarity proves one of its items, the first one held (WIP-202).
+        None if request.0.proof_type.is_embedding_similarity() => {
+            check_results.iter().any(|i| i.has_credential)
+        }
         None => check_results.iter().all(|i| i.has_credential),
         Some(expr) => {
             // TODO: replace with `request.0.validate_constraints()?` once
@@ -189,8 +193,8 @@ mod tests {
     use world_id_core::{
         primitives::{rp::RpId, OprfKeyId, SessionRef},
         requests::{
-            ConstraintExpr, ConstraintNode, ProofRequest as CoreProofRequest,
-            ProofType, RequestItem, RequestVersion,
+            ConstraintExpr, ConstraintNode, EmbeddingSimilarityParams,
+            ProofRequest as CoreProofRequest, ProofType, RequestItem, RequestVersion,
         },
         FieldElement as CoreFieldElement,
     };
@@ -251,6 +255,45 @@ mod tests {
                 .expect("store credential");
         }
         (store, root)
+    }
+
+    fn item(identifier: &str, issuer_schema_id: u64) -> RequestItem {
+        RequestItem::new(identifier.into(), issuer_schema_id, None, None, None)
+    }
+
+    #[test]
+    fn a_face_request_needs_one_of_its_credentials() {
+        let now = 1000;
+        let mut request = dummy_request(vec![item("poh", 1), item("selfie", 11)], None);
+        request.0.proof_type =
+            ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
+                action: CoreFieldElement::from(3u64),
+                challenge_hash: None,
+                strictness: 1,
+                return_live_capture: true,
+                aat: None,
+            });
+        for (held, satisfied) in [
+            (&[11][..], true),
+            (&[1][..], true),
+            (&[1, 11][..], true),
+            (&[][..], false),
+        ] {
+            let (store, root) = store_with_credentials(held, now);
+            let result =
+                check_credentials_against_proof_request(&request, &store, now).unwrap();
+            assert_eq!(result.is_satisfied, satisfied, "held {held:?}");
+            cleanup_test_storage(&root);
+        }
+        // Other proof types still need every item.
+        let uniqueness = dummy_request(vec![item("poh", 1), item("selfie", 11)], None);
+        let (store, root) = store_with_credentials(&[11], now);
+        assert!(
+            !check_credentials_against_proof_request(&uniqueness, &store, now)
+                .unwrap()
+                .is_satisfied
+        );
+        cleanup_test_storage(&root);
     }
 
     #[test]

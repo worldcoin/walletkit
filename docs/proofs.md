@@ -66,6 +66,21 @@ asks for the live capture back (`return_live_capture`), and whether it requires 
 Authenticator Assertion Token. The RP signs only the hash, so call
 `matches_challenge` on the challenge image it sends before you use the image.
 
+A request names one or two Credentials, the PoH Credential and the Selfie Check
+Credential, in the RP's order of preference. The proof answers the first one the
+holder has that meets the item's `genesis_issued_at_min` and `expires_at_min`:
+call `embedding_similarity_credential` to learn which, then read
+that Credential's image. `generate_embedding_similarity_proof` takes the image
+as `credential_image` with the `binding` that ties the image to the
+Credential. For the PoH Credential, pass the PCP thumbnail and
+`CredentialImageBinding.Orb` with the PCP's `hashes.json`. For the Selfie Check
+Credential, pass the face custody package's `face_image.png` and
+`CredentialImageBinding.SelfieCheck` with the package's embeddings, capture ID,
+capture time, and three AMPC shares. WalletKit returns an `InvalidInput` Flamingo
+error, without sending anything, if the stored Credential doesn't commit to the
+binding. A request for the Selfie Check Credential isn't billed, so WalletKit
+ignores `billing_contract` for it.
+
 `generate_embedding_similarity_proof` takes the compared capture as
 `live_capture` and any further frames as `evidence`, each a `LabeledInput` with
 the label of the pipeline input it fills and the image. Use `live_frame` for a

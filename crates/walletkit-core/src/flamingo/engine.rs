@@ -69,6 +69,7 @@ impl FlamingoEngineProvider {
     /// among the trusted pipelines that [`embedding_similarity_pipelines`] would choose from.
     pub(super) fn embedding_similarity_timeout(
         &self,
+        issuer_schema_id: u64,
         strictness: u8,
         images: &EmbeddingSimilarityImages,
     ) -> Duration {
@@ -76,7 +77,12 @@ impl FlamingoEngineProvider {
             .manifests
             .iter()
             .flat_map(|manifest| {
-                embedding_similarity_pipelines(manifest, strictness, images)
+                embedding_similarity_pipelines(
+                    manifest,
+                    issuer_schema_id,
+                    strictness,
+                    images,
+                )
             })
             .filter_map(|pipeline| pipeline.response_slots.last())
             .max()
@@ -95,16 +101,17 @@ impl FlamingoEngineProvider {
     }
 }
 
-/// The WIP-202 pipelines of `release` that offer `strictness`, have at most 8 response slots
-/// (WIP-201 §4.7) and take `images`: their `live_capture` input has the label of
-/// `images.live_capture`, and their `live_capture_evidence` inputs the labels of
-/// `images.evidence`, in any order.
+/// The WIP-202 pipelines of `release` for the Credential `issuer_schema_id` that offer
+/// `strictness`, have at most 8 response slots (WIP-201 §4.7) and take `images`: their
+/// `live_capture` input has the label of `images.live_capture`, and their
+/// `live_capture_evidence` inputs the labels of `images.evidence`, in any order.
 pub(super) fn embedding_similarity_pipelines<'a>(
     release: &'a ReleaseManifest,
+    issuer_schema_id: u64,
     strictness: u8,
     images: &'a EmbeddingSimilarityImages,
 ) -> impl Iterator<Item = &'a Pipeline> {
-    world_id_core::flamingo_pipelines(release, strictness)
+    world_id_core::flamingo_pipelines(release, issuer_schema_id, strictness)
         .filter(move |pipeline| takes_captures(pipeline, images))
 }
 
@@ -143,7 +150,10 @@ pub(super) mod tests {
     use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
     use serde_json::json;
     use sha2::{Digest as _, Sha256};
-    use world_id_core::{EmbeddingSimilarityImages, LabeledInput};
+    use world_id_core::{
+        primitives::{POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID},
+        EmbeddingSimilarityImages, LabeledInput,
+    };
     use world_id_proof::embedding_similarity_proof::PIPELINE_TYPE;
 
     use super::{
@@ -322,9 +332,14 @@ pub(super) mod tests {
         let provider = provider_of(&[&manifest]);
         let release = provider.trusted_release(release_hash).unwrap();
         let chosen = |strictness, images: &EmbeddingSimilarityImages| {
-            embedding_similarity_pipelines(release, strictness, images)
-                .map(|pipeline| pipeline.pipeline_id)
-                .collect::<Vec<_>>()
+            embedding_similarity_pipelines(
+                release,
+                POH_ISSUER_SCHEMA_ID,
+                strictness,
+                images,
+            )
+            .map(|pipeline| pipeline.pipeline_id)
+            .collect::<Vec<_>>()
         };
 
         assert_eq!(chosen(2, &images("live_frame", &[])), [1]);
@@ -348,6 +363,17 @@ pub(super) mod tests {
         ] {
             assert!(chosen(2, &images).is_empty(), "{images:?}");
         }
+        assert_eq!(
+            embedding_similarity_pipelines(
+                release,
+                SELFIE_CHECK_ISSUER_SCHEMA_ID,
+                2,
+                &images("live_frame", &[]),
+            )
+            .count(),
+            0,
+            "a pipeline of the PoH type does not take the Selfie Check Credential"
+        );
     }
 
     #[test]
@@ -385,16 +411,20 @@ pub(super) mod tests {
         let lightguard = images("illuminated_frame", &["unilluminated_frame"]);
 
         assert_eq!(
-            provider_of(&[&short]).embedding_similarity_timeout(2, &frame),
+            provider_of(&[&short]).embedding_similarity_timeout(
+                POH_ISSUER_SCHEMA_ID,
+                2,
+                &frame
+            ),
             Duration::from_secs(60)
         );
         let provider = provider_of(&[&short, &long, &too_many_slots, &pair]);
         assert_eq!(
-            provider.embedding_similarity_timeout(2, &frame),
+            provider.embedding_similarity_timeout(POH_ISSUER_SCHEMA_ID, 2, &frame),
             Duration::from_secs(130)
         );
         assert_eq!(
-            provider.embedding_similarity_timeout(2, &lightguard),
+            provider.embedding_similarity_timeout(POH_ISSUER_SCHEMA_ID, 2, &lightguard),
             Duration::from_secs(190)
         );
         for (strictness, images) in [
@@ -402,7 +432,11 @@ pub(super) mod tests {
             (2, images("unilluminated_frame", &["illuminated_frame"])),
         ] {
             assert_eq!(
-                provider.embedding_similarity_timeout(strictness, &images),
+                provider.embedding_similarity_timeout(
+                    POH_ISSUER_SCHEMA_ID,
+                    strictness,
+                    &images
+                ),
                 Duration::from_secs(60)
             );
         }

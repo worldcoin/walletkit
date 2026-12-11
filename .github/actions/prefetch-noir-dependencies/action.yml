@@ -42,6 +42,7 @@ runs:
         lfs: false
         sparse-checkout: |
           babyjubjub
+          oprf
 
     - name: Make dependencies available to Nargo
       shell: bash
