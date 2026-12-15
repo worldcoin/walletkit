@@ -206,12 +206,20 @@ impl CredentialStore {
 
     /// Initializes storage and validates the account leaf index.
     ///
+    /// Opening the store also deletes activity entries that cannot be read; see
+    /// [`Self::prune_corrupted_activities`].
+    ///
     /// # Errors
     ///
     /// Returns an error if initialization fails or the leaf index mismatches.
     pub fn init(&self, leaf_index: u64, now: u64) -> StorageResult<()> {
-        let mut inner = self.lock_inner()?;
-        inner.init(leaf_index, now)
+        let pruned = self.lock_inner()?.init(leaf_index, now)?;
+
+        if pruned > 0 {
+            self.notify_activity_changed();
+        }
+
+        Ok(())
     }
 
     /// Lists credential metadata, optionally filtered by issuer schema ID.
@@ -386,6 +394,25 @@ impl CredentialStore {
         }
 
         result
+    }
+
+    /// Deletes every activity entry that cannot be read and returns how many
+    /// were deleted.
+    ///
+    /// This includes entries written by a newer version with values this
+    /// version does not recognize. The store also runs this when it opens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store is not initialized or the query fails.
+    pub fn prune_corrupted_activities(&self) -> StorageResult<u64> {
+        let pruned = self.lock_inner()?.prune_corrupted_activities()?;
+
+        if pruned > 0 {
+            self.notify_activity_changed();
+        }
+
+        Ok(pruned)
     }
 }
 
@@ -706,11 +733,13 @@ impl CredentialStore {
 }
 
 impl CredentialStoreInner {
-    fn init(&mut self, leaf_index: u64, now: u64) -> StorageResult<()> {
+    /// Returns the number of unreadable activity entries pruned when the store
+    /// is opened.
+    fn init(&mut self, leaf_index: u64, now: u64) -> StorageResult<u64> {
         if let Some(state) = &mut self.state {
             state.vault.init_leaf_index(leaf_index, now)?;
             state.leaf_index = leaf_index;
-            return Ok(());
+            return Ok(0);
         }
 
         let keys = match &self.key_source {
@@ -739,8 +768,9 @@ impl CredentialStoreInner {
             leaf_index,
         };
         state.vault.init_leaf_index(leaf_index, now)?;
+        let pruned = prune_corrupted_activities_on_open(&state.cache);
         self.state = Some(state);
-        Ok(())
+        Ok(pruned)
     }
 
     fn list_credentials(
@@ -849,6 +879,11 @@ impl CredentialStoreInner {
     fn clear_activities(&mut self) -> StorageResult<u64> {
         let state = self.state_mut()?;
         state.cache.clear_activities()
+    }
+
+    fn prune_corrupted_activities(&mut self) -> StorageResult<u64> {
+        let state = self.state_mut()?;
+        state.cache.prune_corrupted_activities()
     }
 
     fn store_session_seed(
@@ -1072,6 +1107,24 @@ impl CredentialStoreInner {
         }
 
         Ok(())
+    }
+}
+
+/// Activity history must not block the store from opening, so a failed prune is
+/// logged and reported as nothing pruned.
+fn prune_corrupted_activities_on_open(cache: &CacheDb) -> u64 {
+    match cache.prune_corrupted_activities() {
+        Ok(0) => 0,
+        Ok(pruned) => {
+            tracing::warn!("pruned {pruned} unreadable activity entries on open");
+            pruned
+        }
+        Err(err) => {
+            tracing::warn!(
+                "failed to prune unreadable activity entries on open: {err}"
+            );
+            0
+        }
     }
 }
 
@@ -2298,6 +2351,56 @@ mod tests {
         assert_eq!(deleted, 1);
 
         wait_for_listener_count(&count, 2);
+
+        cleanup_test_storage(&root);
+    }
+
+    #[test]
+    fn test_init_prunes_corrupted_activities_and_notifies() {
+        let root = temp_root_path();
+        let paths = StoragePaths::new(&root);
+
+        let store =
+            CredentialStore::with_keys(paths.clone(), supplied_keys(7)).expect("store");
+        store.init(42, 1000).expect("init storage");
+        let kept = store
+            .record_activity(&sample_new_activity_entry(), 1000)
+            .expect("record activity");
+        let corrupted = store
+            .record_activity(&sample_new_activity_entry(), 1001)
+            .expect("record activity");
+        drop(store);
+
+        let conn = walletkit_sqlite::cipher::open_encrypted(
+            &paths.cache_db_path(),
+            supplied_keys(7).intermediate_key(),
+        )
+        .expect("open raw cache connection");
+        conn.execute(
+            "UPDATE activity_entries SET outcome = 'bogus' WHERE entry_id = ?1",
+            walletkit_sqlite::params![corrupted.cast_signed()],
+        )
+        .expect("corrupt entry");
+        drop(conn);
+
+        let store =
+            CredentialStore::with_keys(paths, supplied_keys(7)).expect("reopen store");
+        let count = Arc::new(AtomicU32::new(0));
+        store.set_activity_changed_listener(Arc::new(TestActivityListener(
+            Arc::clone(&count),
+        )));
+        store.init(42, 1000).expect("reopen storage");
+
+        wait_for_listener_count(&count, 1);
+
+        assert_eq!(store.activity_metadata().expect("metadata").total_count, 1);
+        let ids: Vec<_> = store
+            .list_activities(&ActivityQuery::new(), 10, 0)
+            .expect("list activities")
+            .iter()
+            .filter_map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec![kept]);
 
         cleanup_test_storage(&root);
     }

@@ -194,6 +194,16 @@ impl CacheDb {
     pub fn clear_activities(&self) -> StorageResult<u64> {
         activity::clear(self.vault.connection())
     }
+
+    /// Deletes every activity entry that cannot be read and returns how many
+    /// were deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query or the delete fails.
+    pub fn prune_corrupted_activities(&self) -> StorageResult<u64> {
+        activity::prune_corrupted(self.vault.connection())
+    }
 }
 
 #[cfg(test)]

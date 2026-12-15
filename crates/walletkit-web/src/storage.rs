@@ -356,6 +356,15 @@ impl JsCredentialStore {
         self.0.clear_activities().map_err(to_js)
     }
 
+    /// Deletes every activity entry that cannot be read and returns how many were removed.
+    ///
+    /// # Errors
+    /// Throws a `StorageError` when the activity log cannot be read or written.
+    #[wasm_bindgen(js_name = pruneCorruptedActivities)]
+    pub fn prune_corrupted_activities(&self) -> Result<u64, JsValue> {
+        self.0.prune_corrupted_activities().map_err(to_js)
+    }
+
     /// Deletes the vault and cache files.
     ///
     /// # Errors
