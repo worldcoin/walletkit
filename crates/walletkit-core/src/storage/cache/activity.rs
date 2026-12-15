@@ -5,7 +5,7 @@ use crate::storage::types::{
     ActivityEntry, ActivityMetadata, ActivityOutcome, ActivityQuery, ProtocolVersion,
 };
 use crate::storage::ActivityFailureReason;
-use walletkit_sqlite::{params, Connection, Row, StepResult, Value};
+use walletkit_sqlite::{params, Connection, Row, StepResult, Transaction, Value};
 
 use super::util::{map_db_err, to_i64, to_u64};
 
@@ -108,11 +108,10 @@ pub(super) fn list(
             .map_err(|err| map_db_err(&err))?;
     }
 
-    let limit = limit as usize;
-    let mut entries = Vec::with_capacity(limit);
+    let mut entries = Vec::new();
     let mut skipped = 0;
 
-    while entries.len() < limit {
+    while entries.len() < limit as usize {
         let StepResult::Row(row) = stmt.step().map_err(|err| map_db_err(&err))? else {
             break;
         };
@@ -136,7 +135,11 @@ pub(super) fn list(
 /// This includes entries written by a newer version with values this version
 /// does not recognize.
 pub(super) fn prune_corrupted(conn: &Connection) -> StorageResult<u64> {
-    let mut stmt = conn
+    let tx = conn
+        .transaction_immediate()
+        .map_err(|err| map_db_err(&err))?;
+
+    let mut stmt = tx
         .prepare(SELECT_ACTIVITY_ENTRIES)
         .map_err(|err| map_db_err(&err))?;
 
@@ -147,19 +150,20 @@ pub(super) fn prune_corrupted(conn: &Connection) -> StorageResult<u64> {
             continue;
         };
 
-        match to_u64(row.column_i64(0), "entry_id") {
-            Ok(entry_id) => corrupted_entry_ids.push(entry_id),
-            Err(id_err) => {
-                tracing::warn!(
-                    "cannot prune unreadable activity entry: {err}; {id_err}"
-                );
-            }
+        let entry_id = row.column_i64(0);
+        if entry_id < 0 {
+            tracing::warn!("cannot prune unreadable activity entry {entry_id}: {err}");
+        } else {
+            corrupted_entry_ids.push(Value::Integer(entry_id));
         }
     }
 
     drop(stmt);
 
-    delete(conn, &corrupted_entry_ids)
+    let deleted = delete_within(&tx, &corrupted_entry_ids)?;
+    tx.commit().map_err(|err| map_db_err(&err))?;
+
+    Ok(deleted)
 }
 
 /// Returns aggregate activity metadata.
@@ -191,16 +195,21 @@ pub(super) fn delete(conn: &Connection, entry_ids: &[u64]) -> StorageResult<u64>
         .transaction_immediate()
         .map_err(|err| map_db_err(&err))?;
 
+    let deleted = delete_within(&tx, &values)?;
+    tx.commit().map_err(|err| map_db_err(&err))?;
+
+    Ok(deleted)
+}
+
+fn delete_within(tx: &Transaction<'_>, entry_ids: &[Value]) -> StorageResult<u64> {
     let mut deleted = 0;
-    for batch in values.chunks(MAX_IDS_PER_DELETE) {
+    for batch in entry_ids.chunks(MAX_IDS_PER_DELETE) {
         let placeholders = vec!["?"; batch.len()].join(", ");
         let sql =
             format!("DELETE FROM activity_entries WHERE entry_id IN ({placeholders})");
 
         deleted += tx.execute(&sql, batch).map_err(|err| map_db_err(&err))?;
     }
-
-    tx.commit().map_err(|err| map_db_err(&err))?;
 
     Ok(deleted as u64)
 }
