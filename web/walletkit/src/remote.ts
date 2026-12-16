@@ -116,6 +116,7 @@ export type StoragePaths = RemoteObject<Wasm.StoragePaths>;
 export type EmbeddedZkArtifacts = RemoteObject<Wasm.EmbeddedZkArtifacts>;
 export type FieldElement = RemoteObject<Wasm.FieldElement>;
 export type Credential = RemoteObject<Wasm.Credential>;
+export type FlamingoAttempt = RemoteObject<Wasm.FlamingoAttempt>;
 export type ProofRequest = RemoteObject<Wasm.ProofRequest>;
 export type ProofResponse = RemoteObject<Wasm.ProofResponse>;
 

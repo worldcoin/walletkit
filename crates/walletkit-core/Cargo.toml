@@ -25,6 +25,7 @@ alloy-core = { workspace = true }
 backon = { workspace = true }
 base64 = { workspace = true }
 ciborium = { workspace = true }
+flamingo-verifier-api-types = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }
@@ -51,6 +52,7 @@ walletkit-db = { workspace = true }
 walletkit-sqlite = { workspace = true }
 web-time = { workspace = true }
 world-id-core = { workspace = true, features = ["authenticator"] }
+world-id-flamingo = { workspace = true }
 world-id-proof = { workspace = true }
 zeroize = { workspace = true }
 
@@ -62,14 +64,12 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 async-trait = { workspace = true }
 attested-request = { workspace = true }
 ctor = { workspace = true }
-flamingo-verifier-api-types = { workspace = true }
 flamingo-verifier-client = { workspace = true }
 flamingo-verifier-sealed-types = { workspace = true }
 reqwest = { workspace = true, features = ["brotli", "rustls"] }
 rustls = { workspace = true, features = ["ring"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 webpki-root-certs = { workspace = true }
-world-id-flamingo = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 attested-request = { workspace = true, features = ["test-util"] }

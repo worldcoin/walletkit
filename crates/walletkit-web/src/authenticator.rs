@@ -6,17 +6,20 @@ use js_sys::{BigInt, Promise};
 use walletkit_core::{
     authenticator::{
         artifacts::embedded::EmbeddedZkArtifacts, validate_authenticator_pubkey,
+        EmbeddingSimilarityInputs,
     },
+    flamingo::FlamingoEngineProvider,
     Authenticator, Environment, InitializingAuthenticator, Region,
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::{
-    error::to_js,
+    error::{invalid_argument, to_js},
     js::{self, FromJs, ToJs},
+    records::FlamingoRelease,
     storage::JsCredentialStore,
-    values::{JsFieldElement, JsProofRequest, JsProofResponse},
+    values::{JsFieldElement, JsFlamingoAttempt, JsProofRequest, JsProofResponse},
 };
 
 fn parse_environment(environment: &str) -> Result<Environment, JsValue> {
@@ -434,6 +437,62 @@ impl JsAuthenticator {
         rp_ids: Vec<String>,
     ) -> Result<(), JsValue> {
         self.0.set_nullifier_reuse_whitelist(rp_ids).map_err(to_js)
+    }
+
+    /// Selects the first eligible credential in the RP's preference order.
+    ///
+    /// # Errors
+    /// Throws for other proof types, an invalid time or no eligible credential.
+    #[wasm_bindgen(js_name = embeddingSimilarityCredential)]
+    pub fn embedding_similarity_credential(
+        &self,
+        proof_request: &JsProofRequest,
+        now: Option<BigInt>,
+    ) -> Result<u64, JsValue> {
+        let now = js::optional_u64_arg("now", now)?.unwrap_or_else(js::now_seconds);
+        self.0
+            .embedding_similarity_credential(&proof_request.0, Some(now))
+            .map_err(to_js)
+    }
+
+    /// Prepares one WIP-202 match for a caller-verified assignment. No network
+    /// request is made. Supply the registered billing nullifier or zero for an unbilled RP.
+    ///
+    /// # Errors
+    /// Throws for invalid inputs, an untrusted release or an ineligible credential.
+    #[wasm_bindgen(js_name = buildEmbeddingSimilarityRequest)]
+    pub fn build_embedding_similarity_request(
+        &self,
+        proof_request: &JsProofRequest,
+        #[wasm_bindgen(unchecked_param_type = "EmbeddingSimilarityInputs")]
+        inputs: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "FlamingoRelease")] release: JsValue,
+        billing_nullifier: &JsFieldElement,
+        now: Option<BigInt>,
+    ) -> Result<JsFlamingoAttempt, JsValue> {
+        let now = js::optional_u64_arg("now", now)?.unwrap_or_else(js::now_seconds);
+        let release = FlamingoRelease::from_js(release, "release")?;
+        let hash = release
+            .release_hash
+            .try_into()
+            .map_err(|_| invalid_argument("releaseHash must be 32 bytes"))?;
+        let provider =
+            FlamingoEngineProvider::from_metadata(&release.iss, &release.metadata_json)
+                .map_err(|_| {
+                    invalid_argument("Invalid or untrusted engine provider metadata")
+                })?;
+        let inputs = EmbeddingSimilarityInputs::from_js(inputs, "inputs")?;
+        self.0
+            .build_embedding_similarity_request(
+                &proof_request.0,
+                inputs,
+                &provider,
+                hash,
+                &billing_nullifier.0,
+                now,
+            )
+            .map(JsFlamingoAttempt)
+            .map_err(to_js)
     }
 
     /// Generates a proof for `proof_request` from the stored credentials.

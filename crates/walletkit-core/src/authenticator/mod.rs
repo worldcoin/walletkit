@@ -27,19 +27,24 @@ use crate::requests::{ProofRequest, ProofRequestType, ProofResponse};
 use crate::storage::CredentialStore;
 use crate::OwnershipProof;
 
+#[cfg(target_arch = "wasm32")]
+pub use world_id_core::FlamingoAttempt;
+
 pub mod artifacts;
 mod billing;
 mod billing_registration;
+mod embedding_inputs;
 #[cfg(not(target_arch = "wasm32"))]
 mod embedding_similarity;
 mod with_storage;
 
 pub use billing::{BilledRps, BilledRpsSource, BILLED_RPS_MAX_AGE_SECS};
-#[cfg(not(target_arch = "wasm32"))]
-pub use embedding_similarity::{
-    CredentialImageBinding, EmbeddingSimilarityInputs, EmbeddingSimilarityOutcome,
-    FaceAmpcShare, FaceEmbedding, LabeledInput, SelfieCheckEnrollment,
+pub use embedding_inputs::{
+    CredentialImageBinding, EmbeddingSimilarityInputs, FaceAmpcShare, FaceEmbedding,
+    LabeledInput, SelfieCheckEnrollment,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use embedding_similarity::EmbeddingSimilarityOutcome;
 
 /// The Authenticator is the main component with which users interact with the World ID Protocol.
 #[derive(Debug, uniffi::Object)]
