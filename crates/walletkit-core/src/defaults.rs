@@ -56,14 +56,19 @@ pub(crate) fn poh_recovery_agent_address(environment: &Environment) -> Address {
 pub static BILLING_CONTRACT_STAGING: Address =
     address!("0x7e275a4d03Bc482258E552F2A0af47CE06eD6dE6");
 
+/// The WIP-107 Billing Contract proxy on production (World Chain Mainnet, chain 480).
+///
+/// Source: `world-id-protocol` `contracts/deployments/core/billing-production.json`.
+pub static BILLING_CONTRACT_PRODUCTION: Address =
+    address!("0x713aAc9d6B83317b049d7dfbcb18135399C6C56B");
+
 /// Returns the WIP-107 Billing Contract address for the given environment, or `None` where none
 /// is deployed, so that no RP is billed.
 #[must_use]
 pub const fn billing_contract_address(environment: &Environment) -> Option<Address> {
     match environment {
         Environment::Staging => Some(BILLING_CONTRACT_STAGING),
-        // TODO: Pin the production Billing Contract once it is deployed.
-        Environment::Production => None,
+        Environment::Production => Some(BILLING_CONTRACT_PRODUCTION),
     }
 }
 
@@ -218,6 +223,20 @@ mod tests {
 
     const ALL_ENVS: &[Environment] = &[Environment::Staging, Environment::Production];
     const ALL_REGIONS: &[Region] = &[Region::Us, Region::Eu, Region::Ap];
+
+    #[test]
+    fn billing_contract_returns_the_proxy_for_each_environment() {
+        assert_eq!(
+            Environment::Production
+                .billing_contract_address()
+                .as_deref(),
+            Some("0x713aAc9d6B83317b049d7dfbcb18135399C6C56B")
+        );
+        assert_eq!(
+            Environment::Staging.billing_contract_address().as_deref(),
+            Some("0x7e275a4d03Bc482258E552F2A0af47CE06eD6dE6")
+        );
+    }
 
     #[test]
     fn default_config_builds_direct_endpoints_for_every_env_and_region() {
