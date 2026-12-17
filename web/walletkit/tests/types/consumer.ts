@@ -138,6 +138,8 @@ export async function consumer() {
     undefined,
     now,
   );
+  const associatedData: Uint8Array | undefined =
+    await store.fetchAssociatedData(credentialId);
   const query = await (
     await walletkit.ActivityQuery.new()
   ).withIssuerSchemaIds([1n, 2n]);
@@ -214,6 +216,7 @@ export async function consumer() {
     firstClaim,
     expiresAt,
     credentialId,
+    associatedData,
     activity,
     challengeId,
     status,

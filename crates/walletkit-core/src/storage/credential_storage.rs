@@ -598,6 +598,21 @@ impl CredentialStore {
 
 /// Implementation not exposed to foreign bindings
 impl CredentialStore {
+    /// Reads the optional bytes stored with this exact credential record, regardless of expiry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store is uninitialized, the ID is unknown or the blob cannot be read.
+    pub fn fetch_associated_data(
+        &self,
+        credential_id: u64,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        self.lock_inner()?
+            .state()?
+            .vault
+            .fetch_associated_data(credential_id)
+    }
+
     /// Stores a `session_id_r_seed` into the cache.
     ///
     /// # Errors
