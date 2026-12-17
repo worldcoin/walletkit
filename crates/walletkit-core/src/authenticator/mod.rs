@@ -51,7 +51,7 @@ pub struct Authenticator {
 
 impl Authenticator {
     /// Initializes a new Authenticator from a seed and an already-parsed
-    /// [`Config`].
+    /// [`Config`]. This low-level lookup requires independently verified account ownership.
     ///
     /// # Errors
     /// See `CoreAuthenticator::init` for potential errors.
@@ -68,6 +68,28 @@ impl Authenticator {
             store,
             nullifier_reuse_whitelist: RwLock::default(),
         })
+    }
+
+    /// Verify the original signup before exposing a handle to an account found by address.
+    ///
+    /// # Errors
+    /// Fails if the account is unavailable or the original enrollment or current keys do not match.
+    pub async fn init_verified(
+        seed: &[u8],
+        config: Config,
+        artifacts: Arc<dyn WalletKitZkArtifactSource>,
+        store: Arc<CredentialStore>,
+        initial_recovery_address: Option<Address>,
+        trusted_recovery_agent: Option<Address>,
+    ) -> Result<Self, WalletKitError> {
+        let auth = Self::init_with_config(seed, config, artifacts, store).await?;
+        auth.inner
+            .verify_enrollment_or_recovery(
+                initial_recovery_address,
+                trusted_recovery_agent,
+            )
+            .await?;
+        Ok(auth)
     }
 
     /// The cached `session_id_r_seed` of the existing session `proof_request` names, if any. A
@@ -657,7 +679,8 @@ impl Authenticator {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Authenticator {
-    /// Initializes a new Authenticator from a seed and with SDK defaults.
+    /// Opens a single-key enrollment that started without a recovery agent.
+    /// Later changes to the recovery agent and other slots are allowed.
     ///
     /// The user's World ID must already be registered in the `WorldIDRegistry`,
     /// otherwise a [`WalletKitError::AccountDoesNotExist`] error will be returned.
@@ -676,7 +699,15 @@ impl Authenticator {
     ) -> Result<Self, WalletKitError> {
         let seed = Zeroizing::new(seed);
         let config = defaults::default_config(environment, rpc_url, region)?;
-        Self::init_with_config(&seed, config, artifacts, store).await
+        Self::init_verified(
+            &seed,
+            config,
+            artifacts,
+            store,
+            None,
+            Some(defaults::poh_recovery_agent_address(environment)),
+        )
+        .await
     }
 
     /// Initializes a new Authenticator from a seed using SDK defaults routed
@@ -700,10 +731,61 @@ impl Authenticator {
     ) -> Result<Self, WalletKitError> {
         let seed = Zeroizing::new(seed);
         let config = defaults::default_config_with_ohttp(environment, rpc_url, region)?;
-        Self::init_with_config(&seed, config, artifacts, store).await
+        Self::init_verified(
+            &seed,
+            config,
+            artifacts,
+            store,
+            None,
+            Some(defaults::poh_recovery_agent_address(environment)),
+        )
+        .await
     }
 
-    /// Initializes a new Authenticator from a seed and config.
+    /// Opens a single-key account registered with a specific initial recovery agent.
+    /// Pass the original enrollment address even if the agent has since changed.
+    ///
+    /// # Errors
+    /// Fails if the address is invalid, enrollment history is unavailable, or the keys
+    /// or initial recovery agent do not match.
+    #[uniffi::constructor]
+    #[tracing::instrument(target = "walletkit_latency", name = "rpc_init", skip_all)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn init_with_recovery_address(
+        seed: Vec<u8>,
+        rpc_url: Option<String>,
+        environment: &Environment,
+        region: Option<Region>,
+        artifacts: Arc<dyn WalletKitZkArtifactSource>,
+        store: Arc<CredentialStore>,
+        initial_recovery_address: String,
+        use_ohttp: bool,
+    ) -> Result<Self, WalletKitError> {
+        let seed = Zeroizing::new(seed);
+        let address = Address::parse_from_ffi(
+            &initial_recovery_address,
+            "initial_recovery_address",
+        )?;
+        let config = if use_ohttp {
+            defaults::default_config_with_ohttp(environment, rpc_url, region)?
+        } else {
+            defaults::default_config(environment, rpc_url, region)?
+        };
+        Self::init_verified(
+            &seed,
+            config,
+            artifacts,
+            store,
+            Some(address),
+            Some(defaults::poh_recovery_agent_address(environment)),
+        )
+        .await
+    }
+
+    /// Looks up a previously verified account using a custom config.
+    ///
+    /// This low-level API does not check the original enrollment. Use the defaults
+    /// constructors for onboarding, or verify account ownership independently.
     ///
     /// The user's World ID must already be registered in the `WorldIDRegistry`,
     /// otherwise a [`WalletKitError::AccountDoesNotExist`] error will be returned.
@@ -1208,8 +1290,8 @@ impl RecoveryData {
     /// Derives recovery identity material from a 32-byte seed.
     ///
     /// These values must be submitted on-chain as part of the recovery
-    /// transaction before the recovered account can be initialised with
-    /// [`Authenticator::init`] / [`Authenticator::init_with_defaults`].
+    /// transaction before opening the recovered account using its trusted
+    /// leaf index with [`Authenticator::init_with_leaf_index_and_defaults`].
     ///
     /// # Errors
     /// Returns [`WalletKitError`] if the seed is invalid or serialization fails.

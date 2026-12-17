@@ -119,6 +119,15 @@ export async function consumer() {
       artifacts,
       store,
     );
+  await walletkit.Authenticator.initWithOhttpDefaults(
+    new Uint8Array(32),
+    undefined,
+    "staging",
+    "eu",
+    artifacts,
+    store,
+    "0x0000000000000000000000000000000000000001",
+  );
   const leafIndex: bigint = await authenticator.leafIndex();
   const records: CredentialRecord[] = await store.listCredentials(
     undefined,

@@ -93,8 +93,8 @@ zeroize = "1"
 zip = { version = "9", default-features = false }
 
 # world-id-protocol crates
-world-id-core = { version = "0.30.0", default-features = false }
-world-id-proof = { version = "0.30.0", default-features = false }
+world-id-core = { git = "https://github.com/worldcoin/world-id-protocol", rev = "ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8", default-features = false }
+world-id-proof = { git = "https://github.com/worldcoin/world-id-protocol", rev = "ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8", default-features = false }
 world-id-flamingo = "0.30.0"
 
 # internal
@@ -132,3 +132,9 @@ debug-assertions = false
 
 [profile.dev.package.provekit-prover]
 debug-assertions = false
+
+# TODO: Use a coordinated protocol release before publishing WalletKit.
+# Keep the verifier client and WalletKit on the same Flamingo and primitive types.
+[patch.crates-io]
+world-id-flamingo = { git = "https://github.com/worldcoin/world-id-protocol", rev = "ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8" }
+world-id-primitives = { git = "https://github.com/worldcoin/world-id-protocol", rev = "ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8" }

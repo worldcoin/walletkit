@@ -323,7 +323,8 @@ impl From<AuthenticatorError> for WalletKitError {
                 error: error.to_string(),
                 status: None,
             },
-            AuthenticatorError::PublicKeyNotFound => Self::UnauthorizedAuthenticator,
+            AuthenticatorError::PublicKeyNotFound
+            | AuthenticatorError::EnrollmentMismatch => Self::UnauthorizedAuthenticator,
             AuthenticatorError::GatewayError { status, body } => Self::NetworkError {
                 url: "gateway".to_string(),
                 error: body,

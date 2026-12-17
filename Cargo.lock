@@ -9969,8 +9969,7 @@ dependencies = [
 [[package]]
 name = "world-id-authenticator"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28b52ed329dfa58846f43dbcd0c6c45f73d72928be690725c04b328ed7338dd2"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "aes-gcm",
  "alloy",
@@ -10015,8 +10014,7 @@ dependencies = [
 [[package]]
 name = "world-id-core"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60713244d978dba3ca2b3db576bfaf62d642e707bfc6edb0729500b96214c54f"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "taceo-eddsa-babyjubjub",
  "world-id-authenticator",
@@ -10028,8 +10026,7 @@ dependencies = [
 [[package]]
 name = "world-id-flamingo"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9701ecf012f49c1b2a0c50b5c9d20dbbd95bf29291aebf649e7a9cd17b5b4fac"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "base64 0.22.1",
  "coset",
@@ -10047,8 +10044,7 @@ dependencies = [
 [[package]]
 name = "world-id-primitives"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0835c0407b6475bd614a32caec34e7b8dba102c518e3ff89aef34bea95938a40"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -10087,8 +10083,7 @@ dependencies = [
 [[package]]
 name = "world-id-proof"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2125585ce6cb7ad786498d196202feff6be9c27b87b90866f5d3a3fe7b87d67c"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "ark-bn254",
  "ark-ec",
@@ -10129,11 +10124,11 @@ dependencies = [
 [[package]]
 name = "world-id-registries"
 version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0eaae0d1fe3bba380d64c2097cb4d1cf594f2bc170fb6b75b8fe70044c22ca0"
+source = "git+https://github.com/worldcoin/world-id-protocol?rev=ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8#ea3d6b2cd60a1cf0c0b12a3b44caba0c127d3ba8"
 dependencies = [
  "alloy",
  "anyhow",
+ "web-time",
 ]
 
 [[package]]

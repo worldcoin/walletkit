@@ -88,6 +88,7 @@ pub struct JsAuthenticator(Arc<Authenticator>);
 #[wasm_bindgen(js_class = Authenticator)]
 impl JsAuthenticator {
     /// Opens the authenticator for a registered `seed` using the environment defaults.
+    /// Supply the original recovery address if the account was created with one.
     ///
     /// `environment` is `"production"` or `"staging"`, and `region` is `"eu"`, `"us"` or `"ap"`.
     ///
@@ -103,6 +104,7 @@ impl JsAuthenticator {
         >,
         artifacts: &JsEmbeddedZkArtifacts,
         store: &JsCredentialStore,
+        initial_recovery_address: Option<String>,
     ) -> Promise {
         let environment = parse_environment(environment);
         let region = parse_region(region);
@@ -112,15 +114,30 @@ impl JsAuthenticator {
         let mut seed = Zeroizing::new(seed);
         js::promise(async move {
             let (environment, region) = (environment?, region?);
-            let authenticator = Authenticator::init_with_defaults(
-                std::mem::take(&mut *seed),
-                rpc_url,
-                &environment,
-                region,
-                artifacts,
-                store,
-            )
-            .await
+            let seed = std::mem::take(&mut *seed);
+            let authenticator = if let Some(address) = initial_recovery_address {
+                Authenticator::init_with_recovery_address(
+                    seed,
+                    rpc_url,
+                    &environment,
+                    region,
+                    artifacts,
+                    store,
+                    address,
+                    false,
+                )
+                .await
+            } else {
+                Authenticator::init_with_defaults(
+                    seed,
+                    rpc_url,
+                    &environment,
+                    region,
+                    artifacts,
+                    store,
+                )
+                .await
+            }
             .map_err(to_js)?;
             Ok(Self(Arc::new(authenticator)).into())
         })
@@ -140,6 +157,7 @@ impl JsAuthenticator {
         >,
         artifacts: &JsEmbeddedZkArtifacts,
         store: &JsCredentialStore,
+        initial_recovery_address: Option<String>,
     ) -> Promise {
         let environment = parse_environment(environment);
         let region = parse_region(region);
@@ -149,21 +167,36 @@ impl JsAuthenticator {
         let mut seed = Zeroizing::new(seed);
         js::promise(async move {
             let (environment, region) = (environment?, region?);
-            let authenticator = Authenticator::init_with_ohttp_defaults(
-                std::mem::take(&mut *seed),
-                rpc_url,
-                &environment,
-                region,
-                artifacts,
-                store,
-            )
-            .await
+            let seed = std::mem::take(&mut *seed);
+            let authenticator = if let Some(address) = initial_recovery_address {
+                Authenticator::init_with_recovery_address(
+                    seed,
+                    rpc_url,
+                    &environment,
+                    region,
+                    artifacts,
+                    store,
+                    address,
+                    true,
+                )
+                .await
+            } else {
+                Authenticator::init_with_ohttp_defaults(
+                    seed,
+                    rpc_url,
+                    &environment,
+                    region,
+                    artifacts,
+                    store,
+                )
+                .await
+            }
             .map_err(to_js)?;
             Ok(Self(Arc::new(authenticator)).into())
         })
     }
 
-    /// Opens the authenticator for a registered `seed` with an explicit JSON `config`.
+    /// Looks up an independently verified account with an explicit JSON `config`.
     ///
     /// # Errors
     /// Rejects when the config is invalid, the account does not exist, or the network call fails.

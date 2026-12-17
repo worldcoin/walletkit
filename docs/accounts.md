@@ -144,8 +144,19 @@ The steps in the diagram work as follows:
    until the status is `Finalized` or `Failed`. A `Failed` status carries the
    gateway's `error` and, when available, an `error_code`.
 1. **Authenticator creation.** After the account exists on-chain,
-   `Authenticator::init_with_defaults` (or `init`) opens it. `init_storage(now)`
-   then binds local storage to the account's leaf index.
+   `Authenticator::init_with_defaults` and `init_with_ohttp_defaults` check that
+   the original enrollment contained only this seed's keys, their commitment and
+   no recovery agent. They also check that the current key slot still belongs
+   to the seed. Adding another device or changing the recovery agent later
+   leaves the original enrollment intact. For a replacement seed, WalletKit
+   checks that the latest recovery installed exactly its keys and commitment
+   through the environment's pinned PoH recovery agent. For an account created with a recovery
+   agent, pass its original address to `init_with_recovery_address`. For an
+   authenticator added later, use the leaf index from the approved registration.
+   Missing history or a mismatch must stop onboarding. Only `AccountDoesNotExist`
+   indicates that registration may be needed. After verification, `init_storage(now)`
+   binds local storage to the account's leaf index. The custom-config `init`
+   lookup requires independent verification of the account before use.
 1. **Blinding factor.** `generate_credential_blinding_factor_remote` asks the OPRF
    nodes for the blinding factor of an issuer schema.
 1. **Credential subject.** `compute_credential_sub` derives the credential's `sub`

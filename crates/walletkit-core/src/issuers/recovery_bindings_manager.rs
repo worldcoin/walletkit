@@ -384,18 +384,12 @@ mod tests {
         let artifacts =
             Arc::new(CachingZkArtifacts::new(Arc::new(store.paths().unwrap())));
 
-        let authenticator = Authenticator::init_with_defaults(
-            seed.to_vec(),
-            Some(rpc_url.clone()),
-            &Environment::Staging,
-            None,
-            artifacts,
-            store.clone(),
-        )
-        .await
-        .unwrap();
-
-        authenticator
+        let config =
+            crate::defaults::default_config(&Environment::Staging, Some(rpc_url), None)
+                .unwrap();
+        Authenticator::init_with_config(seed, config, artifacts, store)
+            .await
+            .unwrap()
     }
 
     fn create_test_credential_store() -> Arc<CredentialStore> {
