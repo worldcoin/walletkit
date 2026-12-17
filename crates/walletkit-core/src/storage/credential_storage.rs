@@ -29,6 +29,8 @@ use world_id_core::primitives::merkle::AccountInclusionProof;
 use world_id_core::primitives::OprfKeyId;
 use world_id_core::primitives::TREE_DEPTH;
 
+const SIGNUP_PATH_FILENAME: &str = "signup_path.bin";
+
 /// Session seed TTL: ~6 months (182 days).
 const SESSION_SEED_TTL_SECONDS: u64 = 182 * 86_400;
 
@@ -598,6 +600,21 @@ impl CredentialStore {
 
 /// Implementation not exposed to foreign bindings
 impl CredentialStore {
+    pub(crate) fn has_device_keystore(&self) -> StorageResult<bool> {
+        Ok(matches!(
+            self.lock_inner()?.key_source,
+            KeySource::Envelope { .. }
+        ))
+    }
+
+    pub(crate) fn signup_path(
+        &self,
+        context: &[u8],
+        selected: Option<(u8, u64)>,
+    ) -> StorageResult<Option<(u8, u64)>> {
+        self.lock_inner()?.signup_path(context, selected)
+    }
+
     /// Stores a `session_id_r_seed` into the cache.
     ///
     /// # Errors
@@ -851,6 +868,51 @@ impl CredentialStore {
 }
 
 impl CredentialStoreInner {
+    /// Device-local signup path, sealed for the configured registry.
+    fn signup_path(
+        &self,
+        context: &[u8],
+        selected: Option<(u8, u64)>,
+    ) -> StorageResult<Option<(u8, u64)>> {
+        let KeySource::Envelope {
+            keystore,
+            blob_store,
+        } = &self.key_source
+        else {
+            return Ok(None);
+        };
+        let _guard = self.guard()?;
+        let path = SIGNUP_PATH_FILENAME.to_string();
+        if let Some(blob) = blob_store.read(path.clone())? {
+            let bytes = keystore.open_sealed(context.to_vec(), blob)?;
+            let [index @ 0..=1, leaf @ ..] = bytes.as_slice() else {
+                return Err(StorageError::InvalidEnvelope(
+                    "invalid signup path".into(),
+                ));
+            };
+            let leaf = u64::from_be_bytes(leaf.try_into().map_err(|_| {
+                StorageError::InvalidEnvelope("invalid signup leaf".into())
+            })?);
+            if selected.is_some_and(|(_, next_leaf)| next_leaf != leaf) {
+                return Err(StorageError::InvalidEnvelope(
+                    "signup path changed".into(),
+                ));
+            }
+            if selected.is_none_or(|(next, _)| next == *index) {
+                return Ok(Some((*index, leaf)));
+            }
+        }
+        if let Some((index, leaf)) = selected {
+            if self.state()?.leaf_index != leaf {
+                return Err(StorageError::InvalidInput("different account".into()));
+            }
+            let mut bytes = vec![index];
+            bytes.extend_from_slice(&leaf.to_be_bytes());
+            blob_store.write_atomic(path, keystore.seal(context.to_vec(), bytes)?)?;
+        }
+        Ok(selected)
+    }
+
     fn init(&mut self, leaf_index: u64, now: u64) -> StorageResult<()> {
         if let Some(state) = &mut self.state {
             state.vault.init_leaf_index(leaf_index, now)?;
@@ -1242,6 +1304,7 @@ impl CredentialStoreInner {
                 // Delete the encryption key envelope. Without this key the database
                 // files are unreadable even if file deletion below fails.
                 blob_store.delete(ACCOUNT_KEYS_FILENAME.to_string())?;
+                blob_store.delete(SIGNUP_PATH_FILENAME.to_string())?;
 
                 // Best-effort removal: deleting the key above cryptographically
                 // destroys the databases even if their encrypted files remain.

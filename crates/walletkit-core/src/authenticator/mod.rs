@@ -32,6 +32,7 @@ mod billing;
 mod billing_registration;
 #[cfg(not(target_arch = "wasm32"))]
 mod embedding_similarity;
+mod onboarding;
 mod with_storage;
 
 pub use billing::{BilledRps, BilledRpsSource, BILLED_RPS_MAX_AGE_SECS};
@@ -46,6 +47,7 @@ pub use embedding_similarity::{
 pub struct Authenticator {
     pub(crate) inner: CoreAuthenticator,
     pub(crate) store: Arc<CredentialStore>,
+    pub(crate) signup_path: Option<(Vec<u8>, u8)>,
     pub(crate) nullifier_reuse_whitelist: RwLock<HashSet<u64>>,
 }
 
@@ -66,6 +68,7 @@ impl Authenticator {
         Ok(Self {
             inner: authenticator,
             store,
+            signup_path: None,
             nullifier_reuse_whitelist: RwLock::default(),
         })
     }
@@ -169,6 +172,7 @@ impl Authenticator {
         Ok(Self {
             inner: authenticator,
             store,
+            signup_path: None,
             nullifier_reuse_whitelist: RwLock::default(),
         })
     }
@@ -309,6 +313,17 @@ impl Authenticator {
     #[must_use]
     pub fn onchain_address(&self) -> String {
         self.inner.onchain_address().to_string()
+    }
+
+    /// The local proving key for the device roster, including after a signup retry.
+    ///
+    /// # Errors
+    /// Fails if the proving key cannot be encoded.
+    pub fn authenticator_pubkey(&self) -> Result<String, WalletKitError> {
+        Ok(format!(
+            "{:#066x}",
+            self.inner.offchain_pubkey_compressed()?
+        ))
     }
 
     /// Returns the packed account data for the holder's World ID fetching it from the on-chain registry.
@@ -679,6 +694,38 @@ impl Authenticator {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Authenticator {
+    /// Open or create a World ID for a confirmed fresh signup. Only this entry point
+    /// can register a fallback key. Never call it on startup, restore or recovery.
+    /// Waits for gateway finality and verifies the indexed enrollment before returning.
+    ///
+    /// # Errors
+    /// Fails if history cannot be verified, both paths are occupied, or registration fails.
+    #[uniffi::constructor]
+    pub async fn init_for_signup(
+        seed: Vec<u8>,
+        rpc_url: Option<String>,
+        environment: &Environment,
+        region: Option<Region>,
+        artifacts: Arc<dyn WalletKitZkArtifactSource>,
+        store: Arc<CredentialStore>,
+        use_ohttp: bool,
+    ) -> Result<Self, WalletKitError> {
+        let seed = Zeroizing::new(seed);
+        let config = if use_ohttp {
+            defaults::default_config_with_ohttp(environment, rpc_url, region)?
+        } else {
+            defaults::default_config(environment, rpc_url, region)?
+        };
+        onboarding::Onboarding {
+            config,
+            artifacts,
+            store,
+            trusted_agent: Some(defaults::poh_recovery_agent_address(environment)),
+        }
+        .run(&seed, onboarding::Intent::Signup)
+        .await
+    }
+
     /// Opens a single-key enrollment that started without a recovery agent.
     /// Later changes to the recovery agent and other slots are allowed.
     ///
@@ -699,14 +746,13 @@ impl Authenticator {
     ) -> Result<Self, WalletKitError> {
         let seed = Zeroizing::new(seed);
         let config = defaults::default_config(environment, rpc_url, region)?;
-        Self::init_verified(
-            &seed,
+        onboarding::Onboarding {
             config,
             artifacts,
             store,
-            None,
-            Some(defaults::poh_recovery_agent_address(environment)),
-        )
+            trusted_agent: Some(defaults::poh_recovery_agent_address(environment)),
+        }
+        .run(&seed, onboarding::Intent::Open)
         .await
     }
 
@@ -731,14 +777,13 @@ impl Authenticator {
     ) -> Result<Self, WalletKitError> {
         let seed = Zeroizing::new(seed);
         let config = defaults::default_config_with_ohttp(environment, rpc_url, region)?;
-        Self::init_verified(
-            &seed,
+        onboarding::Onboarding {
             config,
             artifacts,
             store,
-            None,
-            Some(defaults::poh_recovery_agent_address(environment)),
-        )
+            trusted_agent: Some(defaults::poh_recovery_agent_address(environment)),
+        }
+        .run(&seed, onboarding::Intent::Open)
         .await
     }
 

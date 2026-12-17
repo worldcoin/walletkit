@@ -392,6 +392,7 @@ impl RegistrationRequester {
             authenticator: Arc::new(Authenticator {
                 inner,
                 store,
+                signup_path: None,
                 nullifier_reuse_whitelist: RwLock::default(),
             }),
             vault_backup: result.0.vault.as_ref().map(|vault| vault.data.to_vec()),

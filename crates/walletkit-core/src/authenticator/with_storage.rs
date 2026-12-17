@@ -17,6 +17,11 @@ impl Authenticator {
     /// Returns an error if the leaf index is invalid or storage initialization fails.
     pub fn init_storage(&self, now: u64) -> Result<(), WalletKitError> {
         self.store.init(self.leaf_index(), now)?;
+        // Persist the choice only after the vault accepted this account.
+        if let Some((context, index)) = &self.signup_path {
+            self.store
+                .signup_path(context, Some((*index, self.leaf_index())))?;
+        }
         Ok(())
     }
 

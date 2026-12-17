@@ -13,6 +13,31 @@ responsible for the seed:
 - Store it securely and back it up. WalletKit doesn't persist the seed.
 - Never expose it to third parties.
 
+## Native signup and restore
+
+Use `Authenticator::init_for_signup` only when the host knows it is creating
+a new user. This method waits for registration. Call `init_storage(now)` on
+the returned handle before using it. Keep the original wallet seed for backup.
+
+If someone else has already used the primary address with different enrollment
+data, WalletKit tries one deterministic alternate key. A duplicate response
+requires a fresh lookup confirming the conflict. A stale key slot, unavailable
+history or transport failure stops the attempt. Retry the same flow later.
+The registry can still accept registrations from other clients.
+
+On startup and restore use `init_with_defaults` or `init_with_ohttp_defaults`.
+These calls never create an account. Storage initialization seals the selected
+index and leaf in `signup_path.bin` after the vault accepts the leaf. The file
+is local to the device and is removed with credential storage. Without it,
+WalletKit checks both candidate addresses and requires a unique verified match.
+This adds a second address lookup on the first open and on restore. If the
+primary address becomes available later, the alternate still resolves to the
+same account. Recovery can install a replacement seed on that same leaf.
+
+Use the active authenticator's public key for the device roster. Deriving it
+from the original seed alone would identify the wrong key after a retry.
+Browser hosts use single-seed verification.
+
 ## The credential store
 
 `CredentialStore` keeps the account's credentials in an encrypted SQLite vault.
@@ -153,7 +178,7 @@ The steps in the diagram work as follows:
    through the environment's pinned PoH recovery agent. For an account created with a recovery
    agent, pass its original address to `init_with_recovery_address`. For an
    authenticator added later, use the leaf index from the approved registration.
-   Missing history or a mismatch must stop onboarding. Only `AccountDoesNotExist`
+   Missing history or a mismatch must stop automatic startup. Only `AccountDoesNotExist`
    indicates that registration may be needed. After verification, `init_storage(now)`
    binds local storage to the account's leaf index. The custom-config `init`
    lookup requires independent verification of the account before use.
