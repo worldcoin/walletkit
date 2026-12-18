@@ -5,6 +5,14 @@
 import type {
   Authenticator,
   CredentialRecord,
+  CredentialImageBinding,
+  EmbeddingSimilarityInputs,
+  EmbeddingSimilarityRequest,
+  FaceAmpcShare,
+  FlamingoAttempt,
+  FlamingoRelease,
+  LabeledInput,
+  SelfieCheckEnrollment,
   GatewayRequestStatus,
   RegistrationStatus,
   FaceEmbedding,
@@ -173,6 +181,51 @@ export async function consumer() {
   rejected.reason = "quality_rejected";
   void [pending, mined, rejected];
   const request = await walletkit.ProofRequest.fromJson("{}");
+  const params: EmbeddingSimilarityRequest | undefined =
+    await request.embeddingSimilarity();
+  const matches: boolean = await request.matchesChallenge(image);
+  const schema: bigint = await authenticator.embeddingSimilarityCredential(
+    request,
+    now,
+  );
+  const liveCapture: LabeledInput = { label: "live_frame", data: image };
+  const share: FaceAmpcShare = { version: "1", shareData: "AA==" };
+  const selfie: SelfieCheckEnrollment = {
+    embeddings: [],
+    captureId: "id",
+    capturedAt: now,
+    shares: [share, share, share],
+  };
+  const binding: CredentialImageBinding = {
+    kind: "selfieCheck",
+    enrollment: selfie,
+  };
+  const inputs: EmbeddingSimilarityInputs = {
+    credentialImage: image,
+    binding,
+    liveCapture,
+    evidence: [],
+    challenge: image,
+  };
+  const release: FlamingoRelease = {
+    iss: "https://engines.example.com",
+    metadataJson: image,
+    releaseHash: new Uint8Array(32),
+  };
+  const attempt: FlamingoAttempt =
+    await authenticator.buildEmbeddingSimilarityRequest(
+      request,
+      inputs,
+      release,
+      factor,
+      now,
+    );
+  const expiry: bigint = await attempt.expiresAt();
+  attempt.free();
+  inputs.binding = { kind: "orb", hashesJson: image };
+  // @ts-expect-error captures must contain bytes
+  inputs.liveCapture.data = "image";
+  void [params, matches, schema, expiry];
   await authenticator.setNullifierReuseWhitelist(["rp_000000000000002a"]);
   const response = await authenticator.generateProof(request);
   const responseJson: string = await response.toJson();

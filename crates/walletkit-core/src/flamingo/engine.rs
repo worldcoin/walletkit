@@ -1,5 +1,6 @@
 //! Engine Provider trust and pipeline selection (WIP-201 §4.4.3 and §4.7).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use world_id_core::{
@@ -67,6 +68,7 @@ impl FlamingoEngineProvider {
 impl FlamingoEngineProvider {
     /// Bounds a Proof of Embedding Similarity exchange (WIP-202) using the latest response slot
     /// among the trusted pipelines that [`embedding_similarity_pipelines`] would choose from.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn embedding_similarity_timeout(
         &self,
         issuer_schema_id: u64,
@@ -137,12 +139,13 @@ fn takes_captures(pipeline: &Pipeline, images: &EmbeddingSimilarityImages) -> bo
 
 /// Bounds an exchange whose latest response slot is `latest_slot` milliseconds. The client fixes
 /// its timeout when connecting, before the host assigns a release.
+#[cfg(not(target_arch = "wasm32"))]
 fn exchange_timeout(latest_slot: u64) -> Duration {
     // Cover the host's five-second margin plus client-to-host transport.
     Duration::from_millis(latest_slot.saturating_add(10_000).max(60_000))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) mod tests {
     use std::time::Duration;
 
