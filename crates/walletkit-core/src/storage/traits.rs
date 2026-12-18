@@ -136,6 +136,6 @@ pub trait VaultChangedListener: Send + Sync {
 /// doing so will deadlock.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export(with_foreign))]
 pub trait ActivityChangedListener: Send + Sync {
-    /// Called after an activity entry is recorded, finalized, or reconciled.
+    /// Called after activity history changes.
     fn on_activity_changed(&self);
 }

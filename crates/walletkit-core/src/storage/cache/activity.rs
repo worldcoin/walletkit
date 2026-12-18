@@ -5,7 +5,7 @@ use crate::storage::types::{
     ActivityEntry, ActivityMetadata, ActivityOutcome, ActivityQuery, ProtocolVersion,
 };
 use crate::storage::ActivityFailureReason;
-use walletkit_sqlite::{params, Connection, Row, StepResult, Value};
+use walletkit_sqlite::{params, Connection, Row, StepResult, Transaction, Value};
 
 use super::util::{map_db_err, to_i64, to_u64};
 
@@ -72,30 +72,15 @@ pub(super) fn record(
 }
 
 /// Lists activity entries, most recent first.
+///
+/// Rows that cannot be read are skipped and do not count towards `offset` or
+/// `limit`. [`prune_corrupted`] removes them.
 pub(super) fn list(
     conn: &Connection,
     query: &ActivityQuery,
     limit: u32,
     offset: u32,
 ) -> StorageResult<Vec<ActivityEntry>> {
-    loop {
-        let (entries, corrupted_entry_ids) = read_page(conn, query, limit, offset)?;
-
-        if corrupted_entry_ids.is_empty() {
-            return Ok(entries);
-        }
-
-        delete(conn, &corrupted_entry_ids)?;
-    }
-}
-
-fn read_page(
-    conn: &Connection,
-    query: &ActivityQuery,
-    limit: u32,
-    offset: u32,
-) -> StorageResult<(Vec<ActivityEntry>, Vec<u64>)> {
-    let window_end = i64::from(offset) + i64::from(limit);
     let issuer_schema_ids = query
         .issuer_schema_ids
         .as_ref()
@@ -108,44 +93,78 @@ fn read_page(
                  SELECT entry_id FROM activity_issuer_schema_ids
                  WHERE issuer_schema_id IN (SELECT value FROM json_each(?1))
              )
-             ORDER BY e.created_at DESC, e.entry_id DESC
-             LIMIT ?2"
+             ORDER BY e.created_at DESC, e.entry_id DESC"
         )
     } else {
         format!(
             "{SELECT_ACTIVITY_ENTRIES}
-             ORDER BY e.created_at DESC, e.entry_id DESC
-             LIMIT ?1"
+             ORDER BY e.created_at DESC, e.entry_id DESC"
         )
     };
-
-    let mut entries = Vec::new();
-    let mut corrupted_entry_ids = Vec::new();
-    let mut skipped = 0;
 
     let mut stmt = conn.prepare(&sql).map_err(|err| map_db_err(&err))?;
 
     if let Some(issuer_schema_ids) = issuer_schema_ids {
-        stmt.bind_values(params![issuer_schema_ids, window_end])
-            .map_err(|err| map_db_err(&err))?;
-    } else {
-        stmt.bind_values(params![window_end])
+        stmt.bind_values(params![issuer_schema_ids])
             .map_err(|err| map_db_err(&err))?;
     }
 
-    while let StepResult::Row(row) = stmt.step().map_err(|err| map_db_err(&err))? {
+    let mut entries = Vec::new();
+    let mut skipped = 0;
+
+    while entries.len() < limit as usize {
+        let StepResult::Row(row) = stmt.step().map_err(|err| map_db_err(&err))? else {
+            break;
+        };
+
         match map_entry(&row) {
             Ok(_) if skipped < offset => skipped += 1,
             Ok(entry) => entries.push(entry),
-            Err(err) => {
-                let entry_id = to_u64(row.column_i64(0), "entry_id")?;
-                tracing::warn!("dropping corrupted activity entry {entry_id}: {err}");
-                corrupted_entry_ids.push(entry_id);
-            }
+            Err(err) => tracing::warn!(
+                "skipping unreadable activity entry {}: {err}",
+                row.column_i64(0)
+            ),
         }
     }
 
-    Ok((entries, corrupted_entry_ids))
+    Ok(entries)
+}
+
+/// Deletes every activity entry that cannot be read and returns how many were
+/// deleted.
+///
+/// This includes entries written by a newer version with values this version
+/// does not recognize.
+pub(super) fn prune_corrupted(conn: &Connection) -> StorageResult<u64> {
+    let tx = conn
+        .transaction_immediate()
+        .map_err(|err| map_db_err(&err))?;
+
+    let mut stmt = tx
+        .prepare(SELECT_ACTIVITY_ENTRIES)
+        .map_err(|err| map_db_err(&err))?;
+
+    let mut corrupted_entry_ids = Vec::new();
+
+    while let StepResult::Row(row) = stmt.step().map_err(|err| map_db_err(&err))? {
+        let Err(err) = map_entry(&row) else {
+            continue;
+        };
+
+        let entry_id = row.column_i64(0);
+        if entry_id < 0 {
+            tracing::warn!("cannot prune unreadable activity entry {entry_id}: {err}");
+        } else {
+            corrupted_entry_ids.push(Value::Integer(entry_id));
+        }
+    }
+
+    drop(stmt);
+
+    let deleted = delete_within(&tx, &corrupted_entry_ids)?;
+    tx.commit().map_err(|err| map_db_err(&err))?;
+
+    Ok(deleted)
 }
 
 /// Returns aggregate activity metadata.
@@ -177,16 +196,21 @@ pub(super) fn delete(conn: &Connection, entry_ids: &[u64]) -> StorageResult<u64>
         .transaction_immediate()
         .map_err(|err| map_db_err(&err))?;
 
+    let deleted = delete_within(&tx, &values)?;
+    tx.commit().map_err(|err| map_db_err(&err))?;
+
+    Ok(deleted)
+}
+
+fn delete_within(tx: &Transaction<'_>, entry_ids: &[Value]) -> StorageResult<u64> {
     let mut deleted = 0;
-    for batch in values.chunks(MAX_IDS_PER_DELETE) {
+    for batch in entry_ids.chunks(MAX_IDS_PER_DELETE) {
         let placeholders = vec!["?"; batch.len()].join(", ");
         let sql =
             format!("DELETE FROM activity_entries WHERE entry_id IN ({placeholders})");
 
         deleted += tx.execute(&sql, batch).map_err(|err| map_db_err(&err))?;
     }
-
-    tx.commit().map_err(|err| map_db_err(&err))?;
 
     Ok(deleted as u64)
 }
@@ -692,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn test_list_activities_drops_corrupted_entries() {
+    fn test_list_activities_skips_corrupted_entries_without_deleting_them() {
         let path = temp_cache_path();
         let key = SecretBox::init_with(|| [0x0Eu8; 32]);
         let db = CacheDb::new(&path, &key).expect("create cache");
@@ -721,9 +745,49 @@ mod tests {
 
         assert_eq!(
             db.activity_metadata().expect("metadata").total_count,
-            2,
-            "the corrupted entry must be deleted"
+            3,
+            "listing must not delete entries"
         );
+
+        cleanup_cache_files(&path);
+    }
+
+    #[test]
+    fn test_prune_corrupted_activities_deletes_only_corrupted_entries() {
+        let path = temp_cache_path();
+        let key = SecretBox::init_with(|| [0x11u8; 32]);
+        let db = CacheDb::new(&path, &key).expect("create cache");
+
+        let first = db
+            .record_activity(&sample_entry(), 1000)
+            .expect("record activity");
+        let corrupted = db
+            .record_activity(&sample_entry(), 1001)
+            .expect("record activity");
+        let last = db
+            .record_activity(&sample_entry(), 1002)
+            .expect("record activity");
+
+        drop(db);
+
+        corrupt_outcome(&path, &key, corrupted);
+
+        let db = CacheDb::new(&path, &key).expect("reopen cache");
+        assert_eq!(db.prune_corrupted_activities().expect("prune"), 1);
+        assert_eq!(
+            db.prune_corrupted_activities().expect("prune again"),
+            0,
+            "a second prune has nothing left to delete"
+        );
+
+        let ids: Vec<_> = db
+            .list_activities(&ActivityQuery::new(), 10, 0)
+            .expect("list activities")
+            .iter()
+            .filter_map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec![last, first]);
+        assert_eq!(db.activity_metadata().expect("metadata").total_count, 2);
 
         drop(db);
 
@@ -745,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn test_list_activities_fills_page_after_dropping_corrupted_entries() {
+    fn test_list_activities_fills_page_after_skipping_corrupted_entries() {
         let path = temp_cache_path();
         let key = SecretBox::init_with(|| [0x0Fu8; 32]);
         let db = CacheDb::new(&path, &key).expect("create cache");
@@ -783,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn test_list_activities_prunes_corrupted_entries_before_offset() {
+    fn test_list_activities_skips_corrupted_entries_before_offset() {
         let path = temp_cache_path();
         let key = SecretBox::init_with(|| [0x10u8; 32]);
         let db = CacheDb::new(&path, &key).expect("create cache");
