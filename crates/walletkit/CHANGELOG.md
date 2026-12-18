@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.2](https://github.com/worldcoin/walletkit/compare/v0.34.1...v0.34.2) - 2026-12-18
+
+### Fixed
+
+- *(storage)* prune unreadable activity entries explicitly and on open ([#722](https://github.com/worldcoin/walletkit/pull/722))
+
+### Other
+
+- Gracefully handle corrupted activity entries ([#600](https://github.com/worldcoin/walletkit/pull/600))
+
 ## [0.34.1](https://github.com/worldcoin/walletkit/compare/v0.34.0...v0.34.1) - 2026-12-16
 
 ### Fixed
