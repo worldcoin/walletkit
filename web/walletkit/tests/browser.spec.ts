@@ -242,6 +242,29 @@ test("a worker load failure rejects initialization", async ({ page }) => {
   expect(result).toContain("worker");
 });
 
+test("a worker that stops unexpectedly stops the instance at once", async ({
+  page,
+}) => {
+  const started = page.waitForEvent("worker");
+  await page.evaluate(async () => {
+    const w = window as any;
+    w.wallet = await w.initializeWalletKit();
+  });
+  // As when the browser kills it: the worker stops without a word.
+  await (await started).evaluate(() => self.close());
+  await expect
+    .poll(() => page.evaluate(() => (window as any).wallet.isStopped()))
+    .toBe(true);
+  const error = await page.evaluate(() =>
+    (window as any).wallet
+      .recoveryDataFromSeed(new Uint8Array(32))
+      .catch((e: Error) => e.message),
+  );
+  expect(error).toBe(
+    "WalletKit crashed and must be reinitialized: one of its workers stopped",
+  );
+});
+
 test("Rust errors keep their name and variant detail across the worker", async ({
   page,
 }) => {
@@ -480,6 +503,9 @@ test("the worker only dispatches functions and methods the module exports", asyn
             wrap: await call({ class: "FieldElement", static: "__wrap" }, [1]),
             internal: await call({ function: "initializePersistentStorage" }),
             startFn: await call({ function: "start" }),
+            initFn: await call({ function: "default" }),
+            classAsFn: await call({ function: "FieldElement" }),
+            inheritedFn: await call({ function: "hasOwnProperty" }),
             unknownClass: await call({ class: "toString", static: "call" }),
             stillAlive: (await call({ handle, method: "toHexString" })).ok,
           };
@@ -496,6 +522,9 @@ test("the worker only dispatches functions and methods the module exports", asyn
       result.wrap,
       result.internal,
       result.startFn,
+      result.initFn,
+      result.classAsFn,
+      result.inheritedFn,
       result.unknownClass,
     ]) {
       expect(rejected.ok).toBe(false);

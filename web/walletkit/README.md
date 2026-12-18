@@ -17,7 +17,8 @@ To run WalletKit, your app needs the following:
   as Vite or the Next.js bundler, or
   [custom asset URLs](#serve-the-assets-from-custom-urls)
 
-Cross-origin isolation headers aren't required.
+Cross-origin isolation headers aren't required, except by the
+[threaded build](#prove-on-several-threads).
 
 ## Get started
 
@@ -194,7 +195,8 @@ WalletKit reports failures in these ways:
 - If storage setup fails, `initializeWalletKit` rejects with a `StorageError`
   whose `code` is `PersistentStorage`.
 - A crash in WalletKit's Rust code stops the instance, and every later call
-  rejects. To recover, initialize a new instance.
+  rejects. So does the browser stopping one of WalletKit's workers, for example when
+  it runs out of memory. To recover, initialize a new instance.
 
 WalletKit logs its own warnings and errors to the worker's console. To redact hex
 secrets from your own messages before you log them, call
@@ -222,7 +224,7 @@ request that never settles blocks the calls queued after it.
 
 ## Serve the assets from custom URLs
 
-The package ships a worker script and a WASM module of about 40 MB. If your app
+The package ships a worker script and a WASM module of about 45 MB. If your app
 serves them itself, pass their URLs:
 
 ```ts
@@ -234,6 +236,29 @@ const walletkit = await initializeWalletKit({
 
 Relative URLs resolve against the page URL. Serve the worker from your page's
 origin, and serve the WASM module as `application/wasm`.
+
+## Prove on several threads
+
+The package also ships a threaded build in `dist/threaded`
+(`@worldcoin/walletkit-web/threaded/*`). It generates proofs on up to 10 threads,
+which is faster on multi-core devices. It needs a
+[cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated)
+page: serve the page with `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`.
+
+Serve every file in `dist/threaded` from your page's origin, keeping their relative
+paths, and pass the threaded worker and WASM URLs:
+
+```ts
+const walletkit = await initializeWalletKit({
+  workerUrl: "/walletkit/threaded/walletkit.worker.js",
+  wasmUrl: "/walletkit/threaded/generated/walletkit.wasm",
+});
+```
+
+Initialization rejects on a page that isn't cross-origin isolated, and when the
+helper workers fail to start or don't start within 10 seconds. In both cases,
+initialize the default build instead.
 
 ## Browser limitations
 

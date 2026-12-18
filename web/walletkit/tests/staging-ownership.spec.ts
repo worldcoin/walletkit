@@ -1,21 +1,25 @@
 import { writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { stagingBuild } from "./builds";
 
 // Generates an ownership proof in the browser for a registered staging account.
 // Opt-in: it needs staging network access and writes the proof for native verification by
 // `cargo test -p walletkit-core --test ownership_cross_target` with the same WALLETKIT_STAGING_PROOF.
+// Set WALLETKIT_STAGING_BUILD=threaded to prove with the threaded build.
 test.skip(!process.env.WALLETKIT_STAGING_PROOF, "set WALLETKIT_STAGING_PROOF");
 test.setTimeout(180_000);
+
+const build = stagingBuild();
 
 test("proveCredentialSub generates an ownership proof in the browser", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto(`${build.origin}/`);
   await page.waitForFunction(() => "initializeWalletKit" in window);
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (options) => {
     const w = window as any;
-    const wallet = await w.initializeWalletKit();
+    const wallet = await w.initializeWalletKit(options);
     const keys = await wallet.StorageKeys.fromBytes(new Uint8Array(32).fill(3));
     const paths = await wallet.StoragePaths.fromRoot(
       "/walletkit/staging-ownership",
@@ -58,7 +62,7 @@ test("proveCredentialSub generates an ownership proof in the browser", async ({
     await authenticator.destroyStorage();
     await wallet.close();
     return out;
-  });
+  }, build.options);
 
   expect(result.proof.length).toBeGreaterThan(0);
   writeFileSync(process.env.WALLETKIT_STAGING_PROOF!, JSON.stringify(result));

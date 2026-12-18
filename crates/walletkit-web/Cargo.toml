@@ -17,9 +17,15 @@ categories.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Proves on a Rayon pool of helper workers sharing the module's memory. Needs nightly
+# `-Zbuild-std` with atomics; `web/walletkit/scripts/build-wasm.mjs` builds it.
+threads = ["dep:rayon"]
+
 # The facade only exists for browser WASM; on every other target the crate is empty.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "0.3.103"
+rayon = { version = "1.12", optional = true }
 wasm-bindgen = "=0.2.126"
 wasm-bindgen-futures = "0.4.76"
 walletkit-core = { workspace = true, features = ["embed-zkeys"] }

@@ -1,0 +1,8 @@
+# Toolchain for the threaded browser build only (`web/walletkit/scripts/build-wasm.mjs`).
+# Shared memory needs std rebuilt with atomics (`-Zbuild-std`), which stable doesn't allow.
+# `nix/wasm.nix` provides it; the date must exist in the `rust-overlay` pinned by flake.lock.
+[toolchain]
+channel = "nightly-2026-09-01"
+profile = "minimal"
+components = ["rust-src"]
+targets = ["wasm32-unknown-unknown"]

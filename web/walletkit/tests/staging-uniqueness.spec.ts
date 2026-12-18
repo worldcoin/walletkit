@@ -1,16 +1,20 @@
 import { expect, test } from "@playwright/test";
 import { privateKeyToAccount } from "viem/accounts";
+import { stagingBuild } from "./builds";
 
 // Generates uniqueness proofs in the browser for a registered staging account.
 // Opt-in: it needs staging network access. Every OPRF call (the blinding factor and each proof)
 // combines node answers with an ark-ec MSM. For about half of the node combinations the
 // Lagrange coefficients are full-width scalars, the input that panics on wasm32 when
 // `ark-ec/parallel` is enabled, so the test makes enough calls to hit that case.
+// Set WALLETKIT_STAGING_BUILD=threaded to prove with the threaded build.
 test.skip(
   !process.env.WALLETKIT_STAGING_UNIQUENESS,
   "set WALLETKIT_STAGING_UNIQUENESS",
 );
 test.setTimeout(600_000);
+
+const build = stagingBuild();
 
 const PROOFS = 8;
 const FAUX_ISSUER_URL = "https://faux-issuer.us.id-infra.worldcoin.dev/issue";
@@ -32,12 +36,16 @@ test("generateProof survives repeated OPRF calls in the browser", async ({
     console.error(message.text());
   });
 
-  await page.goto("/");
+  await page.goto(`${build.origin}/`);
   await page.waitForFunction(() => "initializeWalletKit" in window);
 
-  const sub = await page.evaluate(async (issuerSchemaId) => {
+  const setup = {
+    issuerSchemaId: FAUX_ISSUER_SCHEMA_ID,
+    options: build.options,
+  };
+  const sub = await page.evaluate(async ({ issuerSchemaId, options }) => {
     const w = window as any;
-    const wallet = await w.initializeWalletKit();
+    const wallet = await w.initializeWalletKit(options);
     const keys = await wallet.StorageKeys.fromBytes(new Uint8Array(32).fill(4));
     const paths = await wallet.StoragePaths.fromRoot(
       "/walletkit/staging-uniqueness",
@@ -60,7 +68,7 @@ test("generateProof survives repeated OPRF calls in the browser", async ({
     const sub = await authenticator.computeCredentialSub(blindingFactor);
     w.staging = { wallet, store, authenticator, blindingFactor };
     return sub.toHexString();
-  }, FAUX_ISSUER_SCHEMA_ID);
+  }, setup);
 
   const issued = await request.post(FAUX_ISSUER_URL, { data: { sub } });
   expect(issued.ok(), await issued.text()).toBe(true);

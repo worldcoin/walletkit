@@ -1,6 +1,6 @@
 import { createApi, decode, encode } from "./remote";
 import type { PoseGuardCapture, Rpc, WalletKit } from "./remote";
-import { isRecord } from "./protocol";
+import { isRecord, PROVER_THREAD_CRASHED } from "./protocol";
 import type {
   Handle,
   PoseGuardReply,
@@ -98,6 +98,14 @@ class WorkerClient implements Rpc {
   private stopReason: unknown;
   private closing?: Promise<void>;
   private poseGuard?: PoseGuardAttempt;
+  /**
+   * @internal The `BroadcastChannel` on which the instance's workers report a crash
+   * or announce their liveness locks. Unique per instance, so it stops only this one.
+   */
+  readonly crashChannel = `walletkit-crash-${randomHex(16)}`;
+  private readonly crashes = new BroadcastChannel(this.crashChannel);
+  /** Aborts the requests for liveness locks once the client stops the workers itself. */
+  private readonly unwatch = new AbortController();
 
   /** @internal Use initializeWalletKit(). */
   constructor(private readonly worker: Worker) {
@@ -107,6 +115,33 @@ class WorkerClient implements Rpc {
       this.stop(new Error(event.message || "WalletKit worker failed"));
     worker.onmessageerror = () =>
       this.stop(new Error("WalletKit worker message could not be decoded"));
+    // A proof blocks the worker, so it cannot relay a crashed prover thread itself.
+    this.crashes.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === PROVER_THREAD_CRASHED)
+        this.stop(
+          new Error(
+            "WalletKit crashed and must be reinitialized: a prover thread crashed",
+          ),
+        );
+      else if (isRecord(data) && typeof data.held === "string")
+        this.watchLiveness(data.held);
+    };
+  }
+
+  /** Stops the client as soon as the worker holding `lock` stops (`liveness.ts`). */
+  private watchLiveness(lock: string) {
+    navigator.locks
+      .request(lock, { signal: this.unwatch.signal }, () =>
+        this.stop(
+          new Error(
+            "WalletKit crashed and must be reinitialized: one of its workers stopped",
+          ),
+        ),
+      )
+      .catch((error: unknown) => {
+        // `stop` aborts the requests before it terminates the workers.
+        if (!this.unwatch.signal.aborted) throw error;
+      });
   }
 
   /**
@@ -367,10 +402,22 @@ class WorkerClient implements Rpc {
       this.stopped = true;
       this.stopReason = reason;
     }
+    this.unwatch.abort();
     this.worker.terminate();
+    this.crashes.close();
     for (const pending of this.pending.values()) pending.reject(reason);
     this.pending.clear();
   }
+}
+
+/**
+ * Unlike `crypto.randomUUID`, works on an insecure page too, which then gets the
+ * worker's own error about what is missing.
+ */
+function randomHex(bytes: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 function clearUnsent(transfer: ArrayBuffer[]) {
@@ -442,7 +489,11 @@ export async function initializeWalletKit(
           globalThis.location.href,
         ).href;
 
-    await client.send({ op: "initialize", wasmUrl });
+    await client.send({
+      op: "initialize",
+      wasmUrl,
+      crashChannel: client.crashChannel,
+    });
 
     return createApi(client, client);
   } catch (error) {
