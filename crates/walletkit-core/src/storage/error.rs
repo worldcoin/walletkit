@@ -77,7 +77,7 @@ pub enum StorageError {
     #[error("credential not found")]
     CredentialNotFound,
 
-    /// Credential ID not found when deleting from the vault.
+    /// Credential ID not found in the vault.
     #[error("credential id not found: {credential_id}")]
     CredentialIdNotFound {
         /// Credential ID provided by the caller.
