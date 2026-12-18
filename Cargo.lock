@@ -1545,9 +1545,9 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "attested-request"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd336219458ec8307317c23d3f7c7e82516eae00cbd95c65bee10c0d9c6b485c"
+checksum = "ac74dae2f24ebc640d3f42278f33d477071f4a6dc8ac4996387eca65d4a70a48"
 dependencies = [
  "base64 0.22.1",
  "ciborium",
