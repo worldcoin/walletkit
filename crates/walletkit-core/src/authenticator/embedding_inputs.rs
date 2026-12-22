@@ -18,11 +18,8 @@ use world_id_core::{
 
 #[uniffi::export]
 impl Authenticator {
-    /// The `issuer_schema_id` of the Credential that
-    /// the embedding similarity flow proves for `proof_request`: the first one the
-    /// request names that the holder has within the item's `genesis_issued_at_min` and
-    /// `expires_at_min`, as the request lists them in the RP's order of preference. Read that
-    /// Credential's image and binding for the proof.
+    /// The issuer schema ID of the first stored credential meeting the RP's date
+    /// bounds, in request order. Read its image and binding for the proof.
     ///
     /// # Errors
     /// - [`WalletKitError::InvalidInput`] if the request is not a Proof of Embedding Similarity
@@ -34,39 +31,17 @@ impl Authenticator {
         proof_request: &ProofRequest,
         now: Option<u64>,
     ) -> Result<u64, WalletKitError> {
-        Ok(self
-            .embedding_credential(proof_request, now)?
-            .0
-            .credential
-            .issuer_schema_id)
+        let (input, _) = self.embedding_credential(proof_request, now)?;
+        Ok(input.credential.issuer_schema_id)
     }
 }
 
 impl Authenticator {
-    pub(super) fn embedding_credential(
-        &self,
-        proof_request: &ProofRequest,
-        now: Option<u64>,
-    ) -> Result<(CredentialInput, u64), WalletKitError> {
-        if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
-            return Err(WalletKitError::InvalidInput {
-                attribute: "proof_type".to_string(),
-                reason: "must be embedding_similarity".to_string(),
-            });
-        }
-        let now = resolve_now(now)?;
-        let credential = requested_credential(
-            self.stored_credentials(now)?,
-            Requested::items(proof_request),
-        )?;
-        Ok((credential, now))
-    }
-
     /// Builds one unsealed match attempt for a release attested by the caller's session.
     ///
     /// # Errors
     /// Rejects ineligible credentials, invalid inputs and untrusted or incompatible releases.
-    #[cfg(any(test, target_arch = "wasm32"))]
+    #[cfg(target_arch = "wasm32")]
     pub fn build_embedding_similarity_request(
         &self,
         proof_request: &ProofRequest,
@@ -88,6 +63,25 @@ impl Authenticator {
         };
         let strictness = exchange.validate()?;
         Ok(exchange.build(provider, release_hash, strictness)?)
+    }
+
+    pub(super) fn embedding_credential(
+        &self,
+        proof_request: &ProofRequest,
+        now: Option<u64>,
+    ) -> Result<(CredentialInput, u64), WalletKitError> {
+        if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
+            return Err(WalletKitError::InvalidInput {
+                attribute: "proof_type".to_string(),
+                reason: "must be embedding_similarity".to_string(),
+            });
+        }
+        let now = resolve_now(now)?;
+        let credential = requested_credential(
+            self.stored_credentials(now)?,
+            Requested::items(proof_request),
+        )?;
+        Ok((credential, now))
     }
 }
 
@@ -257,80 +251,5 @@ impl EmbeddingSimilarityInputs {
             evidence: self.evidence.into_iter().map(Into::into).collect(),
         };
         Ok((binding, images))
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-    use crate::{
-        authenticator::tests::test_authenticator,
-        flamingo::{test_provider, FlamingoError},
-        requests::tests::embedding_similarity_request,
-        storage::tests_utils::cleanup_test_storage,
-        FieldElement,
-    };
-
-    #[tokio::test]
-    async fn builds_only_for_a_trusted_release_using_the_selected_credential() {
-        let now = 1_700_000_000;
-        let mut server = mockito::Server::new_async().await;
-        let (auth, root) = test_authenticator(&mut server).await;
-        auth.init_storage(now).unwrap();
-        let hashes = br#"{"thumbnail.png":"00"}"#;
-        let credential = world_id_core::Credential::new()
-            .issuer_schema_id(1)
-            .genesis_issued_at(now)
-            .expires_at(now + 600)
-            .claim(0, hashes)
-            .unwrap();
-        auth.store
-            .store_credential(
-                &credential.into(),
-                &FieldElement::from_u64(1),
-                now + 600,
-                None,
-                now,
-            )
-            .unwrap();
-        let request = embedding_similarity_request(b"challenge", None);
-        assert_eq!(
-            auth.embedding_similarity_credential(&request, Some(now))
-                .unwrap(),
-            1
-        );
-        let (provider, hash) = test_provider();
-        let build = |release| {
-            auth.build_embedding_similarity_request(
-                &request,
-                EmbeddingSimilarityInputs {
-                    credential_image: b"credential image".to_vec(),
-                    binding: CredentialImageBinding::Orb {
-                        hashes_json: hashes.to_vec(),
-                    },
-                    live_capture: LabeledInput {
-                        label: "live_frame".into(),
-                        data: b"capture".to_vec(),
-                    },
-                    evidence: vec![],
-                    challenge: Some(b"challenge".to_vec()),
-                },
-                &provider,
-                release,
-                &FieldElement::from_u64(0),
-                now,
-            )
-        };
-        assert!(matches!(
-            build([0; 32]),
-            Err(WalletKitError::Flamingo {
-                error: FlamingoError::NoSupportedEngine
-            })
-        ));
-        let first = build(hash).unwrap();
-        assert_eq!(first.request.payload().unwrap().pipeline_id, 1);
-        assert_ne!(first.request.nonce, build(hash).unwrap().request.nonce);
-        drop(auth);
-        cleanup_test_storage(&root);
     }
 }

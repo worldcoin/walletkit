@@ -7,13 +7,15 @@
 //! for those types only inside these declarations, so this module imports the
 //! remote types by module, not by name.
 
+use std::sync::Arc;
+
 use ruint_uniffi::Uint256;
 use selfie_enrollment_api_types::POSEGUARD_CHALLENGE_COUNT;
 use selfie_enrollment_client as client;
 use selfie_enrollment_sealed_types as sealed;
 use walletkit_core::{
     authenticator, logger, proof_request_credential_constraints_check as constraints,
-    storage,
+    requests, storage, FieldElement,
 };
 use walletkit_web_macros::js_type;
 use wasm_bindgen::prelude::*;
@@ -85,12 +87,13 @@ enum GatewayRequestStatus {
     },
 }
 
-#[js_type(output)]
-pub struct EmbeddingSimilarityRequest {
+#[js_type(remote = requests::EmbeddingSimilarityRequest, output)]
+struct EmbeddingSimilarityRequest {
     /// Canonical big-endian field element, when a challenge is required.
-    pub challenge_hash: Option<Vec<u8>>,
-    pub return_live_capture: bool,
-    pub aat_required: bool,
+    #[js(ts = "Uint8Array")]
+    challenge_hash: Option<Arc<FieldElement>>,
+    return_live_capture: bool,
+    aat_required: bool,
 }
 
 #[js_type(input)]
@@ -133,19 +136,17 @@ impl js::JsSchema for CredentialImageBinding {
 
 impl js::FromJs for CredentialImageBinding {
     fn from_js(value: JsValue, name: &str) -> Result<Self, JsValue> {
+        fn field<T: js::FromJs>(object: &JsValue, key: &str) -> Result<T, JsValue> {
+            T::from_js(js::get(object, key)?, key)
+        }
+
         let object = js::expect_object(value, name)?;
         match js::get(&object, "kind")?.as_string().as_deref() {
             Some("orb") => Ok(Self::Orb {
-                hashes_json: Vec::from_js(
-                    js::get(&object, "hashesJson")?,
-                    "hashesJson",
-                )?,
+                hashes_json: field(&object, "hashesJson")?,
             }),
             Some("selfieCheck") => Ok(Self::SelfieCheck {
-                enrollment: authenticator::SelfieCheckEnrollment::from_js(
-                    js::get(&object, "enrollment")?,
-                    "enrollment",
-                )?,
+                enrollment: field(&object, "enrollment")?,
             }),
             _ => Err(js::expected("binding.kind", "orb or selfieCheck")),
         }
@@ -345,6 +346,16 @@ struct PoseGuardImages {
     /// One image for each target, in the issued order.
     #[js(ts = "readonly [Uint8Array, Uint8Array, Uint8Array]")]
     captures: [Vec<u8>; POSEGUARD_CHALLENGE_COUNT],
+}
+
+impl js::JsSchema for Arc<FieldElement> {
+    type Schema = Self;
+}
+
+impl js::ToJs for Arc<FieldElement> {
+    fn to_js(&self) -> Result<JsValue, JsValue> {
+        self.to_bytes().to_js()
+    }
 }
 
 impl js::JsSchema for Uint256 {

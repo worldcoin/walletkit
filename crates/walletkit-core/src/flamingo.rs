@@ -5,8 +5,6 @@
 //! WASM prepares a local attempt only. A release hash alone does not attest an enclave.
 
 mod engine;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use engine::tests::provider as test_provider;
 mod errors;
 #[cfg(not(target_arch = "wasm32"))]
 mod matcher;

@@ -18,6 +18,8 @@ test("the WASM worker prepares the native Orb match and rejects tampering", asyn
   });
   await page.goto("/");
   await page.waitForFunction(() => "initializeWalletKit" in window);
+  const bytesFromHex = (hex: string) =>
+    Uint8Array.from(Buffer.from(hex, "hex"));
   const result = await page.evaluate(
     async ({ request, credential, metadata, releaseHash }) => {
       const wallet: WalletKit = await (window as any).initializeWalletKit();
@@ -55,7 +57,7 @@ test("the WASM worker prepares the native Orb match and rejects tampering", asyn
         const billing = await wallet.FieldElement.fromU64(11n);
         const challenge = encode("challenge image");
         const wrong = encode("wrong image");
-        const build = (image: Uint8Array, hash: number[]) =>
+        const build = (image: Uint8Array, hash = releaseHash) =>
           auth.buildEmbeddingSimilarityRequest(
             proof,
             {
@@ -74,37 +76,39 @@ test("the WASM worker prepares the native Orb match and rejects tampering", asyn
             {
               iss: "https://engines.example.com",
               metadataJson: encode(JSON.stringify(metadata)),
-              releaseHash: new Uint8Array(hash),
+              releaseHash: hash,
             },
             billing,
             now,
           );
-        const attempt = await build(challenge, releaseHash);
+        const attempt = await build(challenge);
         const expiry = await attempt.expiresAt();
         attempt.free();
         const errorCode = (error: { code: string }) => error.code;
         return {
           schema,
           expiry,
-          hashLength: params?.challengeHash?.length,
+          challengeHash: params?.challengeHash,
           matches: await proof.matchesChallenge(challenge),
           mismatch: await proof.matchesChallenge(wrong),
-          wrongChallenge: await build(wrong, releaseHash).catch(errorCode),
-          wrongRelease: await build(
-            challenge,
-            releaseHash.map(() => 0),
-          ).catch(errorCode),
+          wrongChallenge: await build(wrong).catch(errorCode),
+          wrongRelease: await build(challenge, new Uint8Array(32)).catch(
+            errorCode,
+          ),
         };
       } finally {
         await wallet.close();
       }
     },
-    fixture,
+    {
+      ...fixture,
+      releaseHash: bytesFromHex(fixture.releaseHash),
+    },
   );
   expect(result).toEqual({
     schema: 1n,
     expiry: 1700000300n,
-    hashLength: 32,
+    challengeHash: bytesFromHex(fixture.request.challenge_hash.slice(2)),
     matches: true,
     mismatch: false,
     wrongChallenge: "Flamingo",

@@ -18,7 +18,6 @@ use wasm_bindgen::prelude::*;
 use crate::{
     error::to_js,
     js::{self, ToJs},
-    records::EmbeddingSimilarityRequest,
 };
 
 /// An element of the scalar field used by the World ID proofs.
@@ -178,14 +177,7 @@ impl JsProofRequest {
     /// Throws if the result cannot be converted to JavaScript.
     #[wasm_bindgen(js_name = embeddingSimilarity, unchecked_return_type = "EmbeddingSimilarityRequest | undefined")]
     pub fn embedding_similarity(&self) -> Result<JsValue, JsValue> {
-        self.0
-            .embedding_similarity()
-            .map(|params| EmbeddingSimilarityRequest {
-                challenge_hash: params.challenge_hash.map(|hash| hash.to_bytes()),
-                return_live_capture: params.return_live_capture,
-                aat_required: params.aat_required,
-            })
-            .to_js()
+        self.0.embedding_similarity().to_js()
     }
 
     /// Checks the RP's challenge image against the request's signed hash.
