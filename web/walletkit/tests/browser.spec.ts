@@ -505,6 +505,71 @@ test("the worker only dispatches functions and methods the module exports", asyn
   }).toPass({ timeout: 5000 });
 });
 
+test("associated data follows the exact credential ID across vault reopens", async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const wallet = await (window as any).initializeWalletKit();
+    const keys = await wallet.StorageKeys.fromBytes(new Uint8Array(32).fill(7));
+    const paths = await wallet.StoragePaths.fromRoot(
+      "/walletkit/associated-data",
+    );
+    let store = await wallet.CredentialStore.new(paths, keys);
+    try {
+      await store.init(42n, 1000n);
+      const zero = "0x" + "00".repeat(32);
+      const credential = await wallet.Credential.fromBytes(
+        new TextEncoder().encode(
+          JSON.stringify({
+            id: 1,
+            version: "V1",
+            issuer_version: 0,
+            issuer_schema_id: 11,
+            sub: zero,
+            genesis_issued_at: 1000,
+            expires_at: 2000,
+            claims: Array(15).fill(zero),
+            associated_data_commitment: zero,
+            signature: null,
+            issuer: "01" + "00".repeat(31),
+          }),
+        ),
+      );
+      const factor = await wallet.FieldElement.fromU64(1n);
+      const save = (data?: Uint8Array) =>
+        store.storeCredential(credential, factor, 2000n, data, 1000n);
+      const first = await save(Uint8Array.of(0, 128, 255));
+      const second = await save();
+      const empty = await save(new Uint8Array());
+      store.free();
+      store = await wallet.CredentialStore.new(paths, keys);
+      await store.init(42n, 1000n);
+      const bytes = await store.fetchAssociatedData(first);
+      const absent = await store.fetchAssociatedData(second);
+      const presentEmpty = await store.fetchAssociatedData(empty);
+      await store.deleteCredential(first);
+      const deleted = await store
+        .fetchAssociatedData(first)
+        .catch((error: Error) => error.name);
+      return {
+        bytes: Array.from(bytes),
+        absent,
+        empty: presentEmpty?.length,
+        deleted,
+      };
+    } finally {
+      store.free();
+      paths.free();
+      keys.free();
+      await wallet.close();
+    }
+  });
+  expect(result.bytes).toEqual([0, 128, 255]);
+  expect(result.absent).toBeUndefined();
+  expect(result.empty).toBe(0);
+  expect(result.deleted).toBe("StorageError");
+});
+
 test("vault backups merge additively, reject invalid data, and survive reopening", async ({
   page,
 }) => {

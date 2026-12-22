@@ -117,6 +117,11 @@ fn test_store_credential_without_associated_data() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].credential_id, credential_id);
     assert_eq!(records[0].issuer_schema_id, 10);
+    assert_eq!(
+        db.fetch_associated_data(credential_id)
+            .expect("read associated data"),
+        None
+    );
     assert_eq!(records[0].expires_at, 2000);
     assert!(!records[0].is_expired);
     cleanup_vault_files(&path);
@@ -144,8 +149,47 @@ fn test_store_credential_with_associated_data() {
     assert_eq!(records[0].issuer_schema_id, 11);
     assert_eq!(records[0].expires_at, 2000);
     assert!(!records[0].is_expired);
+    let id = records[0].credential_id;
+    assert_eq!(
+        db.fetch_associated_data(id)
+            .expect("read associated data")
+            .as_deref(),
+        Some(b"associated".as_slice())
+    );
     cleanup_vault_files(&path);
     cleanup_lock_file(&lock_path);
+}
+
+#[test]
+fn fetch_associated_data_rejects_broken_blob_references() {
+    let path = temp_vault_path();
+    let key = SecretBox::init_with(|| [0x06u8; 32]);
+    let db = CredentialVault::new(&path, &key).expect("create vault");
+    let id = db
+        .store_credential(
+            11,
+            sample_blinding_factor(),
+            456,
+            2000,
+            b"credential".to_vec(),
+            Some(b"associated".to_vec()),
+            1000,
+        )
+        .expect("store credential");
+    for sql in [
+        "UPDATE blob_objects SET bytes = X'00' WHERE blob_kind = 2",
+        "DELETE FROM blob_objects WHERE blob_kind = 2",
+    ] {
+        db.vault
+            .connection()
+            .execute(sql, &[])
+            .expect("damage blob");
+        assert!(matches!(
+            db.fetch_associated_data(id),
+            Err(StorageError::CorruptedVault(_))
+        ));
+    }
+    cleanup_vault_files(&path);
 }
 
 #[test]

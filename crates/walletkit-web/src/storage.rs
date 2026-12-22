@@ -244,6 +244,21 @@ impl JsCredentialStore {
         Ok(credential.map(|credential| JsCredential((*credential).clone())))
     }
 
+    /// Reads the bytes stored with this credential ID, or `undefined` if it has no associated data.
+    /// This lookup does not check credential expiry or validate the contents.
+    ///
+    /// # Errors
+    /// Throws a `StorageError` when the credential does not exist or the vault cannot be read.
+    #[wasm_bindgen(js_name = fetchAssociatedData)]
+    pub fn fetch_associated_data(
+        &self,
+        credential_id: BigInt,
+    ) -> Result<Option<Vec<u8>>, JsValue> {
+        self.0
+            .fetch_associated_data(js::u64_arg("credentialId", credential_id)?)
+            .map_err(to_js)
+    }
+
     /// # Errors
     /// Throws a `StorageError` when the credential does not exist.
     #[wasm_bindgen(js_name = deleteCredential)]

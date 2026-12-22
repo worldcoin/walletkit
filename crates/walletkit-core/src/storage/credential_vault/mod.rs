@@ -231,6 +231,35 @@ impl CredentialVault {
         Ok(records)
     }
 
+    pub(super) fn fetch_associated_data(
+        &self,
+        credential_id: u64,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        let conn = self.vault.connection();
+        let cid = conn
+            .query_row_optional(
+                "SELECT associated_data_cid FROM credential_records WHERE credential_id = ?1",
+                params![to_i64(credential_id, "credential_id")?],
+                |row| Ok((!row.is_column_null(0)).then(|| row.column_blob(0))),
+            )
+            .map_err(|err| map_db_err(&err))?
+            .ok_or(StorageError::CredentialIdNotFound { credential_id })?;
+        let Some(cid) = cid else {
+            return Ok(None);
+        };
+        let bytes = blobs::get(conn, &cid)?.ok_or_else(|| {
+            StorageError::CorruptedVault("missing associated data blob".into())
+        })?;
+        if blobs::compute_content_id(BlobKind::AssociatedData as u8, &bytes)
+            != cid.as_slice()
+        {
+            return Err(StorageError::CorruptedVault(
+                "invalid associated data blob".into(),
+            ));
+        }
+        Ok(Some(bytes))
+    }
+
     /// Deletes a credential record by ID.
     ///
     /// Deleting a credential also removes orphaned `credential_blob_cid` and
