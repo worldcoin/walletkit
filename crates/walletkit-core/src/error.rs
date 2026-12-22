@@ -194,7 +194,6 @@ pub enum WalletKitError {
     BillingCapacityExhausted,
 
     /// The exchange with the Flamingo Verifier failed.
-    #[cfg(not(target_arch = "wasm32"))]
     #[error("flamingo_error: {error}")]
     Flamingo {
         /// The Flamingo failure.
@@ -222,7 +221,6 @@ impl WalletKitError {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl From<crate::flamingo::FlamingoError> for WalletKitError {
     fn from(error: crate::flamingo::FlamingoError) -> Self {
         Self::Flamingo { error }

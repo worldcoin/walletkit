@@ -1,5 +1,3 @@
-//! Attested `Flamingo` requests (WIP-201) in preparation for zero-knowledge proof generation.
-//!
 //! This module deliberately knows nothing about Orb PCP storage. Its caller supplies the Engine
 //! entries, such as the Credential image obtained through the platform's Oxide/OrbKit adapter, the
 //! live capture and the challenge. The module owns the Authenticator's side of WIP-201 §4.7:
@@ -22,15 +20,14 @@
 //!
 //! Requests carry no Authenticator Assertion yet; the Flamingo Token has `has_aat = 0`.
 
-mod engine;
-mod errors;
+#[path = "integrity.rs"]
 mod integrity;
-
-pub use engine::FlamingoEngineProvider;
-pub use errors::{
-    FlamingoError, FlamingoInputFailureKind, FlamingoMatchRejection,
+use super::{
+    EmbeddingSimilarityExchange, FlamingoEngineProvider, FlamingoError,
     FlamingoResponseStage,
 };
+#[cfg(test)]
+use super::{FlamingoInputFailureKind, FlamingoMatchRejection};
 pub use integrity::{
     RequestDigestSigner, RequestIntegrityError, RequestIntegrityPlatform,
     RequestIntegrityProvider, RequestIntegritySession,
@@ -39,7 +36,6 @@ pub use integrity::{
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use flamingo_verifier_api_types::{MAX_ENTRY_BYTES, MAX_TOTAL_ENTRY_BYTES};
 use flamingo_verifier_client::{
     Config, Error as ClientError, FlamingoVerifierClient, FlamingoVerifierSession,
     PcrMeasurement, VerifiedMatchResult,
@@ -55,11 +51,7 @@ use reqwest::{
 };
 use tokio::sync::OnceCell;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use world_id_core::{
-    primitives::{ProofRequest as CoreProofRequest, ProofType as CoreProofType},
-    AuthenticatorError, Credential, CredentialBinding, EmbeddingSimilarityImages,
-    FieldElement,
-};
+use world_id_core::FieldElement;
 use world_id_flamingo::PayloadCommitments;
 
 /// A client of the Flamingo Verifier, a cloud TEE service that compares images or embeddings and
@@ -448,22 +440,8 @@ fn matcher_config(
         .map_err(|error| FlamingoError::Configuration(error.to_string()))
 }
 
-/// What a Proof of Embedding Similarity exchange sends, before the attested release is known.
-pub(crate) struct EmbeddingSimilarityExchange<'a> {
-    pub proof_request: &'a CoreProofRequest,
-    /// The Credential the request asks for.
-    pub credential: &'a Credential,
-    /// What `credential` commits to, which binds it to `images.credential_image`.
-    pub binding: &'a CredentialBinding,
-    pub images: &'a EmbeddingSimilarityImages,
-    /// The WIP-107 billing nullifier registered for the RP, or `0` for an RP that is not billed.
-    pub billing_nullifier: FieldElement,
-    /// The current Unix time in seconds.
-    pub now: u64,
-}
-
 /// The Verifier's result for one Proof of Embedding Similarity request.
-pub(crate) struct EmbeddingSimilarityMatch {
+pub struct EmbeddingSimilarityMatch {
     pub result: VerifiedMatchResult,
     /// The salt the request's `nonce` was derived with, which the proof needs (WIP-202 §4.4).
     pub nonce_salt: FieldElement,
@@ -476,18 +454,11 @@ async fn match_embedding_similarity<C: MatchClient>(
     engine_provider: &FlamingoEngineProvider,
     exchange: &EmbeddingSimilarityExchange<'_>,
 ) -> Result<EmbeddingSimilarityMatch, FlamingoError> {
-    let CoreProofType::EmbeddingSimilarity(params) = &exchange.proof_request.proof_type
-    else {
-        return Err(FlamingoError::invalid_shape(
-            "proof_type",
-            "must be embedding_similarity",
-        ));
-    };
-    check_entry_budget(exchange.images)?;
+    let strictness = exchange.validate()?;
     let issuer_schema_id = exchange.credential.issuer_schema_id;
     let request_timeout = engine_provider.embedding_similarity_timeout(
         issuer_schema_id,
-        params.strictness,
+        strictness,
         exchange.images,
     );
     let mut reassigned = false;
@@ -495,30 +466,11 @@ async fn match_embedding_similarity<C: MatchClient>(
     loop {
         // A session carries exactly one request, so a reassignment opens a fresh one.
         let session = client.connect(request_timeout).await?;
-        let release = engine_provider
-            .trusted_release(C::attested_release(&session))
-            .ok_or(FlamingoError::NoSupportedEngine)?;
-        let pipeline = engine::embedding_similarity_pipelines(
-            release,
-            issuer_schema_id,
-            params.strictness,
-            exchange.images,
-        )
-        .next()
-        .ok_or(FlamingoError::NoSupportedEngine)?;
-        // Each request gets a fresh `nonce`, so the Verifier never sees one twice (WIP-201 §4.6).
-        let attempt = world_id_core::flamingo_request(
-            exchange.proof_request,
-            exchange.credential,
-            exchange.binding,
-            release,
-            pipeline.pipeline_id,
-            exchange.images.clone(),
-            exchange.billing_nullifier,
-            exchange.now,
-        )
-        .map_err(embedding_similarity_request_error)?;
-
+        let attempt = exchange.build(
+            engine_provider,
+            C::attested_release(&session),
+            strictness,
+        )?;
         match client.request_match(session, &attempt.request).await {
             Ok(result) => {
                 return Ok(EmbeddingSimilarityMatch {
@@ -530,48 +482,6 @@ async fn match_embedding_similarity<C: MatchClient>(
             Err(ClientError::ReassignRequired) if !reassigned => reassigned = true,
             Err(error) => return Err(verifier_error(&error)),
         }
-    }
-}
-
-/// Rejects entries over the Verifier's per-entry or combined size limit before connecting.
-fn check_entry_budget(images: &EmbeddingSimilarityImages) -> Result<(), FlamingoError> {
-    let sizes = [
-        images.credential_image.len(),
-        images.live_capture.data.len(),
-        images.challenge.as_ref().map_or(0, Vec::len),
-    ]
-    .into_iter()
-    .chain(images.evidence.iter().map(|input| input.data.len()));
-    let (largest, total) = sizes.fold((0, 0usize), |(largest, total), size| {
-        (largest.max(size), total.saturating_add(size))
-    });
-    let exceeded = if largest > MAX_ENTRY_BYTES {
-        Some((FlamingoInputFailureKind::TooLarge, MAX_ENTRY_BYTES))
-    } else if total > MAX_TOTAL_ENTRY_BYTES {
-        Some((
-            FlamingoInputFailureKind::TotalTooLarge,
-            MAX_TOTAL_ENTRY_BYTES,
-        ))
-    } else {
-        None
-    };
-    exceeded.map_or(Ok(()), |(kind, limit)| {
-        Err(FlamingoError::InvalidInput {
-            attribute: "entries".to_string(),
-            reason: format!("must not exceed {limit} bytes"),
-            kind,
-            limit_bytes: Some(limit as u64),
-        })
-    })
-}
-
-fn embedding_similarity_request_error(error: AuthenticatorError) -> FlamingoError {
-    match error {
-        AuthenticatorError::InvalidFlamingoPipeline { .. }
-        | AuthenticatorError::StrictnessNotOffered(_) => {
-            FlamingoError::NoSupportedEngine
-        }
-        error => FlamingoError::invalid_shape("request", &error.to_string()),
     }
 }
 
@@ -650,10 +560,6 @@ mod tests {
         Credential, CredentialBinding, EmbeddingSimilarityImages, FieldElement,
     };
 
-    use super::engine::tests::{
-        images, manifest, manifest_with_pipelines, pipeline, provider, provider_of,
-        ENGINE_HASH, ILLUMINATED, ISS, LIVE_FRAME,
-    };
     use super::{
         match_embedding_similarity, EmbeddingSimilarityExchange,
         EmbeddingSimilarityMatch, FlamingoEngineProvider, FlamingoError,
@@ -661,7 +567,12 @@ mod tests {
         RequestDigestSigner, RequestIntegrityError, RequestIntegrityPlatform,
         RequestIntegrityProvider, RequestIntegritySession,
     };
+    use crate::flamingo::engine::tests::{
+        images, manifest, manifest_with_pipelines, pipeline, provider, provider_of,
+        ENGINE_HASH, ILLUMINATED, ISS, LIVE_FRAME,
+    };
     use crate::requests::tests::embedding_similarity_request;
+    use flamingo_verifier_api_types::{MAX_ENTRY_BYTES, MAX_TOTAL_ENTRY_BYTES};
 
     struct TestIntegrityProvider {
         prepared: AtomicUsize,
@@ -1620,8 +1531,6 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_entries_fail_before_assignment() {
-        use flamingo_verifier_api_types::{MAX_ENTRY_BYTES, MAX_TOTAL_ENTRY_BYTES};
-
         let mut too_large = frame();
         too_large.live_capture.data = vec![0; MAX_ENTRY_BYTES + 1];
         let mut too_large_in_total =

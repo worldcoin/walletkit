@@ -293,6 +293,15 @@ impl ToJs for Vec<u8> {
     }
 }
 
+impl FromJs for Vec<u8> {
+    fn from_js(value: JsValue, name: &str) -> Result<Self, JsValue> {
+        value
+            .dyn_ref::<Uint8Array>()
+            .map(Uint8Array::to_vec)
+            .ok_or_else(|| expected(name, "a Uint8Array"))
+    }
+}
+
 impl<T: ToJs> ToJs for Vec<T> {
     fn to_js(&self) -> Result<JsValue, JsValue> {
         self.as_slice()

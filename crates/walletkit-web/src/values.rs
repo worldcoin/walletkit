@@ -9,12 +9,16 @@
 
 use js_sys::BigInt;
 use walletkit_core::{
+    authenticator::FlamingoAttempt,
     requests::{ProofRequest, ProofResponse},
     Credential, FieldElement,
 };
 use wasm_bindgen::prelude::*;
 
-use crate::{error::to_js, js};
+use crate::{
+    error::to_js,
+    js::{self, ToJs},
+};
 
 /// An element of the scalar field used by the World ID proofs.
 #[wasm_bindgen(js_name = FieldElement)]
@@ -165,6 +169,37 @@ impl JsProofRequest {
     #[must_use]
     pub fn version(&self) -> u8 {
         self.0.version()
+    }
+
+    /// The signed embedding similarity parameters, if requested.
+    ///
+    /// # Errors
+    /// Throws if the result cannot be converted to JavaScript.
+    #[wasm_bindgen(js_name = embeddingSimilarity, unchecked_return_type = "EmbeddingSimilarityRequest | undefined")]
+    pub fn embedding_similarity(&self) -> Result<JsValue, JsValue> {
+        self.0.embedding_similarity().to_js()
+    }
+
+    /// Checks the RP's challenge image against the request's signed hash.
+    #[wasm_bindgen(js_name = matchesChallenge)]
+    #[must_use]
+    pub fn matches_challenge(&self, challenge: Vec<u8>) -> bool {
+        self.0.matches_challenge(challenge)
+    }
+}
+
+/// One prepared match. The biometric payload, nonce salt and commitments stay in the worker.
+/// Release with `free()` when done.
+#[wasm_bindgen(js_name = FlamingoAttempt)]
+pub struct JsFlamingoAttempt(pub(crate) FlamingoAttempt);
+
+#[wasm_bindgen(js_class = FlamingoAttempt)]
+impl JsFlamingoAttempt {
+    /// Unix seconds after which the verifier rejects the request.
+    #[wasm_bindgen(js_name = expiresAt)]
+    #[must_use]
+    pub fn expires_at(&self) -> u64 {
+        self.0.request.expires_at
     }
 }
 

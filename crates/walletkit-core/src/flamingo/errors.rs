@@ -1,6 +1,7 @@
 use thiserror::Error;
-use world_id_flamingo::{VerifierErrorCode, ENGINE_TIMEOUT};
+use world_id_flamingo::VerifierErrorCode;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::RequestIntegrityError;
 
 /// Why the Verifier answered without a Flamingo Token (WIP-201 §4.5.1). A rejection is reported
@@ -33,9 +34,10 @@ pub enum FlamingoMatchRejection {
 
 impl FlamingoMatchRejection {
     /// The rejection of an Engine that answered with `code`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn from_engine_error(code: u16) -> Self {
         match code {
-            ENGINE_TIMEOUT => Self::EngineTimeout,
+            world_id_flamingo::ENGINE_TIMEOUT => Self::EngineTimeout,
             code => Self::EngineRejected { code },
         }
     }
@@ -79,6 +81,7 @@ pub enum FlamingoError {
     #[error("no trusted Flamingo pipeline is available")]
     NoSupportedEngine,
     /// Preparing the integrity token or signing the request failed.
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("Flamingo request integrity failed: {0}")]
     RequestIntegrity(RequestIntegrityError),
     /// The host returned a machine-readable service error.

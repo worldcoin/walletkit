@@ -7,12 +7,15 @@
 //! for those types only inside these declarations, so this module imports the
 //! remote types by module, not by name.
 
+use std::sync::Arc;
+
 use ruint_uniffi::Uint256;
 use selfie_enrollment_api_types::POSEGUARD_CHALLENGE_COUNT;
 use selfie_enrollment_client as client;
 use selfie_enrollment_sealed_types as sealed;
 use walletkit_core::{
-    logger, proof_request_credential_constraints_check as constraints, storage,
+    authenticator, logger, proof_request_credential_constraints_check as constraints,
+    requests, storage, FieldElement,
 };
 use walletkit_web_macros::js_type;
 use wasm_bindgen::prelude::*;
@@ -82,6 +85,96 @@ enum GatewayRequestStatus {
         error: String,
         error_code: Option<String>,
     },
+}
+
+#[js_type(remote = requests::EmbeddingSimilarityRequest, output)]
+struct EmbeddingSimilarityRequest {
+    /// Canonical big-endian field element, when a challenge is required.
+    #[js(ts = "Uint8Array")]
+    challenge_hash: Option<Arc<FieldElement>>,
+    return_live_capture: bool,
+    aat_required: bool,
+}
+
+#[js_type(input)]
+pub struct FlamingoRelease {
+    /// Trusted provider URL and metadata obtained from that provider.
+    pub iss: String,
+    pub metadata_json: Vec<u8>,
+    /// Release hash from the session's verified assignment.
+    pub release_hash: Vec<u8>,
+}
+
+#[js_type(remote = authenticator::EmbeddingSimilarityInputs, input)]
+struct EmbeddingSimilarityInputs {
+    credential_image: Vec<u8>,
+    binding: CredentialImageBinding,
+    live_capture: LabeledInput,
+    evidence: Vec<LabeledInput>,
+    challenge: Option<Vec<u8>>,
+}
+
+#[js_type(remote = authenticator::LabeledInput, input)]
+struct LabeledInput {
+    label: String,
+    data: Vec<u8>,
+}
+
+// Tagged input unions need an explicit parser.
+#[wasm_bindgen(typescript_custom_section)]
+const TS_CREDENTIAL_IMAGE_BINDING: &str = r#"
+export type CredentialImageBinding =
+  | { kind: "orb"; hashesJson: Uint8Array }
+  | { kind: "selfieCheck"; enrollment: SelfieCheckEnrollment };
+"#;
+
+type CredentialImageBinding = authenticator::CredentialImageBinding;
+
+impl js::JsSchema for CredentialImageBinding {
+    type Schema = Self;
+}
+
+impl js::FromJs for CredentialImageBinding {
+    fn from_js(value: JsValue, name: &str) -> Result<Self, JsValue> {
+        fn field<T: js::FromJs>(object: &JsValue, key: &str) -> Result<T, JsValue> {
+            T::from_js(js::get(object, key)?, key)
+        }
+
+        let object = js::expect_object(value, name)?;
+        match js::get(&object, "kind")?.as_string().as_deref() {
+            Some("orb") => Ok(Self::Orb {
+                hashes_json: field(&object, "hashesJson")?,
+            }),
+            Some("selfieCheck") => Ok(Self::SelfieCheck {
+                enrollment: field(&object, "enrollment")?,
+            }),
+            _ => Err(js::expected("binding.kind", "orb or selfieCheck")),
+        }
+    }
+}
+
+#[js_type(remote = authenticator::SelfieCheckEnrollment, input)]
+struct SelfieCheckEnrollment {
+    #[js(ts = "FaceEmbedding[]")]
+    embeddings: Vec<EnrollmentEmbedding>,
+    capture_id: String,
+    captured_at: u64,
+    #[js(ts = "[FaceAmpcShare, FaceAmpcShare, FaceAmpcShare]")]
+    shares: Vec<FaceAmpcShare>,
+}
+
+#[js_type(remote = authenticator::FaceEmbedding, input)]
+struct EnrollmentEmbedding {
+    embedding: String,
+    embedding_type: String,
+    embedding_version: String,
+    embedding_inference_backend: String,
+}
+
+#[js_type(remote = authenticator::FaceAmpcShare, input)]
+struct FaceAmpcShare {
+    version: String,
+    share_data: String,
 }
 
 #[js_type(remote = storage::CredentialRecord, output)]
@@ -255,6 +348,16 @@ struct PoseGuardImages {
     captures: [Vec<u8>; POSEGUARD_CHALLENGE_COUNT],
 }
 
+impl js::JsSchema for Arc<FieldElement> {
+    type Schema = Self;
+}
+
+impl js::ToJs for Arc<FieldElement> {
+    fn to_js(&self) -> Result<JsValue, JsValue> {
+        self.to_bytes().to_js()
+    }
+}
+
 impl js::JsSchema for Uint256 {
     type Schema = Self;
 }
@@ -306,6 +409,30 @@ mod tests {
     fn type_error(error: &JsValue) -> String {
         let error = error.dyn_ref::<js_sys::TypeError>().unwrap();
         error.message().into()
+    }
+
+    #[wasm_bindgen_test]
+    fn embedding_inputs_require_labeled_bytes_and_a_known_binding() {
+        let bytes = js_sys::Uint8Array::from([1, 2].as_slice());
+        let value = js_sys::JSON::parse(r#"{
+            "binding":{"kind":"orb"}, "liveCapture":{"label":"live_frame"}, "evidence":[]
+        }"#).unwrap();
+        js::set(&value.clone().unchecked_into(), "credentialImage", &bytes).unwrap();
+        let binding: js_sys::Object =
+            js::get(&value, "binding").unwrap().unchecked_into();
+        js::set(&binding, "hashesJson", &bytes).unwrap();
+        let live: js_sys::Object =
+            js::get(&value, "liveCapture").unwrap().unchecked_into();
+        let parse = || {
+            authenticator::EmbeddingSimilarityInputs::from_js(value.clone(), "inputs")
+        };
+        assert!(type_error(&parse().unwrap_err()).contains("data"));
+        js::set(&live, "data", &bytes).unwrap();
+        let inputs = parse().unwrap();
+        assert_eq!(inputs.live_capture.data, [1, 2]);
+        assert!(inputs.challenge.is_none());
+        js::set(&binding, "kind", &"unknown".into()).unwrap();
+        assert!(type_error(&parse().unwrap_err()).contains("binding.kind"));
     }
 
     #[wasm_bindgen_test]
