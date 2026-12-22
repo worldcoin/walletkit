@@ -33,18 +33,18 @@ pub use world_id_core::FlamingoAttempt;
 pub mod artifacts;
 mod billing;
 mod billing_registration;
-mod embedding_inputs;
 #[cfg(not(target_arch = "wasm32"))]
 mod embedding_similarity;
+mod embedding_similarity_request;
 mod with_storage;
 
 pub use billing::{BilledRps, BilledRpsSource, BILLED_RPS_MAX_AGE_SECS};
-pub use embedding_inputs::{
+#[cfg(not(target_arch = "wasm32"))]
+pub use embedding_similarity::EmbeddingSimilarityOutcome;
+pub use embedding_similarity_request::{
     CredentialImageBinding, EmbeddingSimilarityInputs, FaceAmpcShare, FaceEmbedding,
     LabeledInput, SelfieCheckEnrollment,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use embedding_similarity::EmbeddingSimilarityOutcome;
 
 /// The Authenticator is the main component with which users interact with the World ID Protocol.
 #[derive(Debug, uniffi::Object)]
