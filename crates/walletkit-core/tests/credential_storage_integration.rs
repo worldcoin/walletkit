@@ -59,14 +59,16 @@ fn test_storage_flow_end_to_end() {
     };
 
     store
-        .merkle_cache_put(7, &account_inclusion_proof, 100, 10)
+        .merkle_cache_put(Some(7), &account_inclusion_proof, 100, 10)
         .expect("cache put");
     let now = 105;
-    let hit = store.merkle_cache_get(7, now).expect("cache get");
+    let hit = store.merkle_cache_get(Some(7), now).expect("cache get");
     assert_eq!(hit.unwrap().inclusion_proof.leaf_index, 42);
-    let other_rp = store.merkle_cache_get(8, now).expect("cache get");
+    let other_rp = store.merkle_cache_get(Some(8), now).expect("cache get");
     assert!(other_rp.is_none());
-    let miss = store.merkle_cache_get(7, 111).expect("cache get");
+    let no_rp = store.merkle_cache_get(None, now).expect("cache get");
+    assert!(no_rp.is_none());
+    let miss = store.merkle_cache_get(Some(7), 111).expect("cache get");
     assert!(miss.is_none());
 
     common::cleanup_storage(&root);

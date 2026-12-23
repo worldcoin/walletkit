@@ -37,7 +37,7 @@ impl Authenticator {
 
 impl Authenticator {
     /// Fetches a [`MerkleInclusionProof`] from the indexer, or from the cache for `rp_id` if it's
-    /// available and fresh.
+    /// available and fresh. Pass `None` for proofs that have no RP.
     ///
     /// The cache is per RP: a root shared across RPs would let them link a user's requests.
     ///
@@ -51,7 +51,7 @@ impl Authenticator {
     )]
     pub(crate) async fn fetch_inclusion_proof_with_cache(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         now: u64,
     ) -> Result<AccountInclusionProof<TREE_DEPTH>, WalletKitError> {
         if let Some(account_inclusion_proof) =
@@ -106,11 +106,11 @@ mod tests {
         };
 
         store
-            .merkle_cache_put(7, &account_inclusion_proof, 100, 60)
+            .merkle_cache_put(Some(7), &account_inclusion_proof, 100, 60)
             .expect("cache put");
         let now = 110;
         let decoded = store
-            .merkle_cache_get(7, now)
+            .merkle_cache_get(Some(7), now)
             .expect("cache get")
             .expect("cache hit");
         assert_eq!(decoded.inclusion_proof.leaf_index, 42);

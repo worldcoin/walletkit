@@ -94,7 +94,7 @@ impl Authenticator {
         )?;
         let scope = self.registration_scope(scopes).await?;
         let account_inclusion_proof = self
-            .fetch_inclusion_proof_with_cache(request.rp_id.into_inner(), now)
+            .fetch_inclusion_proof_with_cache(Some(request.rp_id.into_inner()), now)
             .await?;
 
         // Box::pin keeps this future below clippy::large_futures, as in generate_proof.

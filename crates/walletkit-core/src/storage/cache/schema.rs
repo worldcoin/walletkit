@@ -10,8 +10,8 @@
 //!
 //! The keys adhere to the following schema:
 //!
-//! - Merkle Inclusion Proofs: `0x01 || rp_id (8-byte big-endian)`; value is the proof bytes. Keying
-//!   by RP keeps two RPs from seeing the same cached root.
+//! - Merkle Inclusion Proofs: `0x01 || rp_id (8-byte big-endian)`, or `0x01` alone for proofs with
+//!   no RP; value is the proof bytes. Keying by RP keeps two RPs from seeing the same cached root.
 //! - Session Seeds: `0x02 || rp_id (8-byte big-endian) || oprf_seed`; value is the `session_id_r_seed`.
 //! - Nullifier Replay Guards: `0x03 || nullifier`; value is a presence marker.
 //! - Billing Witnesses: `0x04 || chain_id (32 bytes) || billing_contract (20 bytes) || rp_id

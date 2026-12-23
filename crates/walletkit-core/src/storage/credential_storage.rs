@@ -754,27 +754,28 @@ impl CredentialStore {
             .transpose()
     }
 
-    /// Fetches the Merkle proof cached for `rp_id` if it remains valid beyond `valid_until`.
+    /// Fetches the Merkle proof cached for `rp_id` (`None` for proofs with no RP) if it remains
+    /// valid beyond `valid_until`.
     ///
     /// # Errors
     ///
     /// Returns an error if the cache lookup fails.
     pub fn merkle_cache_get(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         valid_until: u64,
     ) -> StorageResult<Option<AccountInclusionProof<TREE_DEPTH>>> {
         self.lock_inner()?.merkle_cache_get(rp_id, valid_until)
     }
 
-    /// Caches a Merkle proof for `rp_id` with a TTL.
+    /// Caches a Merkle proof for `rp_id` (`None` for proofs with no RP) with a TTL.
     ///
     /// # Errors
     ///
     /// Returns an error if the cache insert fails.
     pub fn merkle_cache_put(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         account_inclusion_proof: &AccountInclusionProof<TREE_DEPTH>,
         now: u64,
         ttl_seconds: u64,
@@ -1124,7 +1125,7 @@ impl CredentialStoreInner {
 
     fn merkle_cache_get(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         valid_until: u64,
     ) -> StorageResult<Option<AccountInclusionProof<TREE_DEPTH>>> {
         let state = self.state()?;
@@ -1141,7 +1142,7 @@ impl CredentialStoreInner {
 
     fn merkle_cache_put(
         &mut self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         account_inclusion_proof: &AccountInclusionProof<TREE_DEPTH>,
         now: u64,
         ttl_seconds: u64,

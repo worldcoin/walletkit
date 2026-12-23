@@ -330,7 +330,7 @@ impl Authenticator {
         };
 
         let account_inclusion_proof = self
-            .fetch_inclusion_proof_with_cache(request.rp_id.into_inner(), now)
+            .fetch_inclusion_proof_with_cache(Some(request.rp_id.into_inner()), now)
             .await?;
         let images = EmbeddingSimilarityImages {
             credential_image: inputs.credential_image,

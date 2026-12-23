@@ -49,7 +49,8 @@ impl CacheDb {
         Ok(Self { vault })
     }
 
-    /// Fetches the Merkle proof cached for `rp_id` if it remains valid beyond `valid_until`.
+    /// Fetches the Merkle proof cached for `rp_id` (`None` for proofs with no RP) if it remains
+    /// valid beyond `valid_until`.
     ///
     /// Returns `None` when missing or expired so callers can refetch from the
     /// indexer without relying on stale proofs.
@@ -59,20 +60,21 @@ impl CacheDb {
     /// Returns an error if the query fails.
     pub fn merkle_cache_get(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         valid_until: u64,
     ) -> StorageResult<Option<Vec<u8>>> {
         merkle::get(self.vault.connection(), rp_id, valid_until)
     }
 
-    /// Caches a Merkle proof for `rp_id` with a TTL, replacing that RP's previous entry.
+    /// Caches a Merkle proof for `rp_id` (`None` for proofs with no RP) with a TTL, replacing the
+    /// previous entry for that key.
     ///
     /// # Errors
     ///
     /// Returns an error if the insert fails.
     pub fn merkle_cache_put(
         &self,
-        rp_id: u64,
+        rp_id: Option<u64>,
         proof_bytes: &[u8],
         now: u64,
         ttl_seconds: u64,
@@ -401,11 +403,11 @@ mod tests {
         let key = SecretBox::init_with(|| [0x33u8; 32]);
         let lock_path = temp_lock_path();
         let db = CacheDb::new(&path, &key).expect("create cache");
-        db.merkle_cache_put(7, &[1, 2, 3], 100, 10)
+        db.merkle_cache_put(Some(7), &[1, 2, 3], 100, 10)
             .expect("put merkle proof");
-        let hit = db.merkle_cache_get(7, 105).expect("get merkle proof");
+        let hit = db.merkle_cache_get(Some(7), 105).expect("get merkle proof");
         assert_eq!(hit.as_deref(), Some([1, 2, 3].as_slice()));
-        let miss = db.merkle_cache_get(7, 111).expect("get merkle proof");
+        let miss = db.merkle_cache_get(Some(7), 111).expect("get merkle proof");
         assert!(miss.is_none());
         cleanup_cache_files(&path);
         cleanup_lock_file(&lock_path);

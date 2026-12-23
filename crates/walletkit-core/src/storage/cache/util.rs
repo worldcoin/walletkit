@@ -211,9 +211,11 @@ fn cache_key_with_prefix(prefix: u8, payload: &[u8]) -> Vec<u8> {
     key
 }
 
-/// Builds the cache key for the Merkle inclusion proof used with one RP.
-pub(super) fn merkle_cache_key(rp_id: u64) -> Vec<u8> {
-    cache_key_with_prefix(CACHE_KEY_PREFIX_MERKLE, &rp_id.to_be_bytes())
+/// Builds the cache key for the Merkle inclusion proof used with one RP, or with proofs that have
+/// no RP.
+pub(super) fn merkle_cache_key(rp_id: Option<u64>) -> Vec<u8> {
+    let rp_id = rp_id.map(u64::to_be_bytes);
+    cache_key_with_prefix(CACHE_KEY_PREFIX_MERKLE, rp_id.as_ref().map_or(&[], |b| b))
 }
 
 /// Builds the cache key for a session key entry.
@@ -301,9 +303,10 @@ mod tests {
     #[test]
     fn merkle_cache_key_bytes() {
         assert_eq!(
-            hex::encode(merkle_cache_key(0x0102_0304_0506_0708)),
+            hex::encode(merkle_cache_key(Some(0x0102_0304_0506_0708))),
             "010102030405060708"
         );
+        assert_eq!(hex::encode(merkle_cache_key(None)), "01");
     }
 
     #[test]

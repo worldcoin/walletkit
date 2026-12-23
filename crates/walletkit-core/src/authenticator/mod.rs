@@ -186,8 +186,7 @@ impl Authenticator {
     }
 
     /// Like [`Self::prove_credential_sub`], with the current unix time in seconds
-    /// supplied by the caller. `now` is unused: ownership proofs always fetch a fresh
-    /// inclusion proof, because the Merkle cache is per RP and they have no RP.
+    /// supplied by the caller, as wasm32 targets must.
     ///
     /// # Errors
     /// See [`Self::prove_credential_sub`].
@@ -199,8 +198,7 @@ impl Authenticator {
         sub: &FieldElement,
         now: u64,
     ) -> Result<OwnershipProof, WalletKitError> {
-        let _ = now;
-        let inclusion_proof = self.inner.fetch_inclusion_proof().await?;
+        let inclusion_proof = self.fetch_inclusion_proof_with_cache(None, now).await?;
         let proof = self
             .inner
             .prove_credential_sub(
@@ -869,8 +867,9 @@ impl Authenticator {
         let credentials = self.stored_credentials(now)?;
 
         let rp_id = proof_request.0.rp_id.into_inner();
-        let account_inclusion_proof =
-            self.fetch_inclusion_proof_with_cache(rp_id, now).await?;
+        let account_inclusion_proof = self
+            .fetch_inclusion_proof_with_cache(Some(rp_id), now)
+            .await?;
 
         // Generate the nullifier and check the replay guard
         // Box::pin to heap-allocate the large upstream futures and keep this future below clippy::large_futures threshold
