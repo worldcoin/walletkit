@@ -186,7 +186,8 @@ impl Authenticator {
     }
 
     /// Like [`Self::prove_credential_sub`], with the current unix time in seconds
-    /// supplied by the caller, as wasm32 targets must.
+    /// supplied by the caller. `now` is unused: ownership proofs always fetch a fresh
+    /// inclusion proof, because the Merkle cache is per RP and they have no RP.
     ///
     /// # Errors
     /// See [`Self::prove_credential_sub`].
@@ -198,7 +199,6 @@ impl Authenticator {
         sub: &FieldElement,
         now: u64,
     ) -> Result<OwnershipProof, WalletKitError> {
-        // Not cached: the Merkle cache is per RP, and an ownership proof has no RP.
         let _ = now;
         let inclusion_proof = self.inner.fetch_inclusion_proof().await?;
         let proof = self
