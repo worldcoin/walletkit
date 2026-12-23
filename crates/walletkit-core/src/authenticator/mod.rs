@@ -198,7 +198,7 @@ impl Authenticator {
         sub: &FieldElement,
         now: u64,
     ) -> Result<OwnershipProof, WalletKitError> {
-        let inclusion_proof = self.fetch_inclusion_proof_with_cache(now).await?;
+        let inclusion_proof = self.fetch_inclusion_proof_with_cache(None, now).await?;
         let proof = self
             .inner
             .prove_credential_sub(
@@ -866,8 +866,10 @@ impl Authenticator {
         // Filtering for the requested schema IDs is done in `generate_proof`.
         let credentials = self.stored_credentials(now)?;
 
-        let account_inclusion_proof =
-            self.fetch_inclusion_proof_with_cache(now).await?;
+        let rp_id = proof_request.0.rp_id.into_inner();
+        let account_inclusion_proof = self
+            .fetch_inclusion_proof_with_cache(Some(rp_id), now)
+            .await?;
 
         // Generate the nullifier and check the replay guard
         // Box::pin to heap-allocate the large upstream futures and keep this future below clippy::large_futures threshold
@@ -878,7 +880,6 @@ impl Authenticator {
         ))
         .await?;
 
-        let rp_id = proof_request.0.rp_id.into_inner();
         self.check_replay_guard(
             rp_id,
             nullifier.verifiable_oprf_output.output.into(),

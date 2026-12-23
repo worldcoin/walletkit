@@ -23,7 +23,10 @@ use walletkit_testkit::{
     generate_and_verify_test_proof, init_and_register_account, CredentialType,
     ProofType, TestEnv,
 };
-use world_id_core::primitives::FieldElement;
+use world_id_core::primitives::{FieldElement, OwnershipProof};
+use world_id_proof::{
+    artifacts::embedded::EmbeddedZkArtifacts, ownership_proof::verify_ownership_proof,
+};
 
 use eyre::{Result, WrapErr as _};
 
@@ -191,24 +194,35 @@ async fn e2e_session_proof() -> Result<()> {
         "session proof should not have a uniqueness nullifier"
     );
 
-    // Phase 5: an independent ownership proof must share the session proof's
-    // Merkle root — both prove inclusion of the same on-chain account.
+    // Phase 5: an independent ownership proof verifies. It has no RP, so it uses the
+    // no-RP cache entry and its root may differ from the session proof's.
     let (credential, blinding_factor) = store
         .get_credential(schema_id, now)
         .wrap_err("failed to retrieve issued credential")?
         .ok_or_else(|| eyre::eyre!("issued credential missing from store"))?;
     let sub = credential.sub();
-    let nonce = FieldElement::random(&mut OsRng).into();
-    let context = FieldElement::random(&mut OsRng).into();
+    let nonce = FieldElement::random(&mut OsRng);
+    let context = FieldElement::random(&mut OsRng);
     let ownership_proof = authenticator
-        .prove_credential_sub(&nonce, &context, &blinding_factor, &sub)
+        .prove_credential_sub(&nonce.into(), &context.into(), &blinding_factor, &sub)
         .await
         .wrap_err("ownership proof generation failed")?;
+    let no_rp_inclusion_proof = store
+        .merkle_cache_get(None, now_secs())
+        .wrap_err("merkle cache lookup failed")?
+        .ok_or_else(|| {
+            eyre::eyre!("ownership proof should cache its inclusion proof")
+        })?;
     assert_eq!(
-        ownership_proof.merkle_root().to_u256(),
-        session_item.proof.as_ethereum_representation()[4],
-        "ownership proof Merkle root should match the session proof"
+        ownership_proof.merkle_root().0,
+        no_rp_inclusion_proof.inclusion_proof.root,
+        "ownership proof should use the no-RP cached inclusion proof"
     );
+    let core_proof: OwnershipProof =
+        ciborium::from_reader(ownership_proof.encode()?.as_slice())
+            .wrap_err("decoding the ownership proof")?;
+    verify_ownership_proof(&core_proof, nonce, sub.0, context, &EmbeddedZkArtifacts)
+        .wrap_err("ownership proof should verify")?;
 
     Ok(())
 }
