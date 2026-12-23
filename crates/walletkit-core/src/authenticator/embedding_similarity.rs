@@ -323,7 +323,7 @@ impl Authenticator {
 
         let billing = match billing_contract {
             Some(billing_contract) => {
-                self.billed_registration(proof_request, billing_contract, now)
+                self.billed_registration(proof_request, billing_contract, fixed_now)
                     .await?
             }
             None => None,
@@ -430,7 +430,7 @@ impl Authenticator {
     async fn match_billed(
         &self,
         exchange: &BilledExchange<'_>,
-        billing: Option<BillingRegistration>,
+        mut billing: Option<BillingRegistration>,
     ) -> Result<(EmbeddingSimilarityMatch, Option<BillingWitness>), WalletKitError>
     {
         let rp_id = exchange.proof_request.0.rp_id;
@@ -440,12 +440,34 @@ impl Authenticator {
                 .as_ref()
                 .is_some_and(|registration| registration.spent_request),
         );
-        let mut billing = billing.map(|registration| registration.witness);
+        let register = |contract| {
+            self.billing_registration(
+                exchange.proof_request,
+                contract,
+                exchange.fixed_now,
+            )
+        };
+        let forget = |entry: &BillingRegistration| {
+            self.store.remove_billing_witness_for_account(
+                self.inner.leaf_index(),
+                &entry.scope,
+                exchange.proof_request.0.oprf_key_id,
+            )
+        };
         loop {
-            let billing_nullifier = billing
-                .as_ref()
-                .map_or(FieldElement::ZERO, |witness| witness.billing_nullifier);
-            // A registration can take minutes, so each request's expiry starts from a fresh clock.
+            let now = resolve_now(exchange.fixed_now)?;
+            let billing_nullifier = if let Some(entry) = &billing {
+                if entry.needs_refresh(now)? {
+                    let current = register(entry.scope.billing_contract).await?;
+                    recoveries = BillingRecoveries::new(current.spent_request);
+                    billing = Some(current);
+                    delays = polling_backoff().build();
+                    continue;
+                }
+                entry.witness.billing_nullifier
+            } else {
+                FieldElement::ZERO
+            };
             let matched = exchange
                 .matcher
                 .match_embedding_similarity(&EmbeddingSimilarityExchange {
@@ -454,13 +476,13 @@ impl Authenticator {
                     binding: exchange.binding,
                     images: exchange.images,
                     billing_nullifier,
-                    now: resolve_now(exchange.fixed_now)?,
+                    now,
                 })
                 .await?;
             let (VerifiedMatchResult::VerifierError(reason), Some(billing_contract)) =
                 (&matched.result, exchange.billing_contract)
             else {
-                return Ok((matched, billing));
+                return Ok((matched, billing.map(|entry| entry.witness)));
             };
             match recoveries.next(*reason) {
                 BillingRecovery::Resend => {
@@ -480,20 +502,10 @@ impl Authenticator {
                         ?reason,
                         "the Flamingo Verifier rejected the billing registration; registering again"
                     );
-                    let now = resolve_now(exchange.fixed_now)?;
-                    self.forget_billing_registration(
-                        exchange.proof_request,
-                        billing_contract,
-                        now,
-                    )?;
-                    billing = Some(
-                        self.ensure_billing_registration(
-                            exchange.proof_request,
-                            billing_contract,
-                            now,
-                        )
-                        .await?,
-                    );
+                    if let Some(entry) = &billing {
+                        forget(entry)?;
+                    }
+                    billing = Some(register(billing_contract).await?);
                 }
                 BillingRecovery::Stop => {
                     if matches!(
@@ -501,13 +513,16 @@ impl Authenticator {
                         VerifierErrorCode::BillingNullifierRequired
                             | VerifierErrorCode::BillingUnregistered
                     ) {
+                        if let Some(entry) = &billing {
+                            forget(entry)?;
+                        }
                         tracing::warn!(
                             %rp_id,
                             ?reason,
                             "the Flamingo Verifier still rejects the billing registration; giving up"
                         );
                     }
-                    return Ok((matched, billing));
+                    return Ok((matched, billing.map(|entry| entry.witness)));
                 }
             }
         }
@@ -519,14 +534,16 @@ impl Authenticator {
         &self,
         proof_request: &ProofRequest,
         billing_contract: Address,
-        now: u64,
+        fixed_now: Option<u64>,
     ) -> Result<Option<BillingRegistration>, WalletKitError> {
         let rp_id = proof_request.0.rp_id.into_inner();
-        let billed = self.fetch_billed_rps(billing_contract, now).await?;
+        let billed = self
+            .fetch_billed_rps(billing_contract, resolve_now(fixed_now)?)
+            .await?;
         if !billed.snapshot.is_billed(rp_id) {
             return Ok(None);
         }
-        self.billing_registration(proof_request, billing_contract, now)
+        self.billing_registration(proof_request, billing_contract, fixed_now)
             .await
             .map(Some)
     }

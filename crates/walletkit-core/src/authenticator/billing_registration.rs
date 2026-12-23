@@ -11,13 +11,13 @@ use world_id_core::{
         GatewayErrorCode, GatewayRequestId, GatewayRequestState, ServiceApiError,
     },
     primitives::{
-        billing::{active_periods, BillingContext, BillingWitness},
+        billing::{BillingContext, BillingPeriod, BillingWitness},
         POH_ISSUER_SCHEMA_ID,
     },
     AuthenticatorError, CredentialInput,
 };
 
-use super::Authenticator;
+use super::{resolve_now, Authenticator};
 use crate::error::WalletKitError;
 use crate::registration::{before, polling_backoff, sleep};
 use crate::requests::{ProofRequest, ProofRequestType};
@@ -30,21 +30,16 @@ impl Authenticator {
     /// the RP of `proof_request`, a Proof of Embedding Similarity request, and returns the billing
     /// witness its proof needs (WIP-107 §4.6). Call it only for an RP the contract bills.
     ///
-    /// A witness cached for either active period answers without a network call. Otherwise the
-    /// World ID registers, through the OPRF Nodes and the gateway, for the next period while it is
-    /// active and the indexer reports capacity left in it, or for the current one. The period is
-    /// chosen before the billing query, since one RP request authorizes only one. A nullifier the
-    /// gateway reports as already registered counts as registered. The witness is cached until
-    /// its period ends.
+    /// Current bounds are immutable. Reuse an unexpired registration locally and
+    /// fetch the current interval only on a miss. Never promote a pending period.
     ///
     /// # Errors
     ///
     /// - [`WalletKitError::InvalidInput`] if `proof_request` is not a Proof of Embedding Similarity
     ///   request.
     /// - [`WalletKitError::UnfulfillableRequest`] if no stored, unexpired credential is the one the
-    ///   request asks for. This is checked before any network call.
-    /// - [`WalletKitError::BillingCapacityExhausted`] if the chosen period has no capacity left,
-    ///   including when the next period filled up after the indexer read it.
+    ///   request asks for. On a cache miss, this is checked before any network call.
+    /// - [`WalletKitError::BillingCapacityExhausted`] if the current period has no capacity left.
     /// - Other errors if the indexer, the OPRF Nodes, the proof, the gateway or the cache fail, or
     ///   the registration does not finalize within two minutes.
     pub async fn ensure_billing_registration(
@@ -53,7 +48,7 @@ impl Authenticator {
         billing_contract: Address,
         now: u64,
     ) -> Result<BillingWitness, WalletKitError> {
-        self.billing_registration(proof_request, billing_contract, now)
+        self.billing_registration(proof_request, billing_contract, Some(now))
             .await
             .map(|registration| registration.witness)
     }
@@ -64,7 +59,7 @@ impl Authenticator {
         &self,
         proof_request: &ProofRequest,
         billing_contract: Address,
-        now: u64,
+        fixed_now: Option<u64>,
     ) -> Result<BillingRegistration, WalletKitError> {
         if proof_request.proof_type() != ProofRequestType::EmbeddingSimilarity {
             return Err(WalletKitError::InvalidInput {
@@ -74,33 +69,46 @@ impl Authenticator {
             });
         }
         let request = &proof_request.0;
-        let scopes = self.billing_scopes(proof_request, billing_contract, now)?;
-
-        for scope in scopes.iter() {
-            if let Some(witness) =
-                self.store
-                    .get_billing_witness(scope, request.oprf_key_id, now)?
-            {
-                return Ok(BillingRegistration {
-                    witness,
-                    spent_request: false,
-                });
-            }
+        let now = resolve_now(fixed_now)?;
+        if let Some((scope, period, witness)) = self.store.current_billing_witness(
+            self.inner.leaf_index(),
+            self.inner.config.chain_id(),
+            billing_contract,
+            request.rp_id,
+            request.oprf_key_id,
+            now,
+        )? {
+            return Ok(BillingRegistration {
+                scope,
+                period,
+                witness,
+                spent_request: false,
+            });
         }
 
         let credential = requested_credential(
             self.stored_credentials(now)?,
             [Requested::schema(POH_ISSUER_SCHEMA_ID)],
         )?;
-        let scope = self.registration_scope(scopes).await?;
-        let account_inclusion_proof =
-            self.fetch_inclusion_proof_with_cache(now).await?;
+        let (mut scope, mut period) = self
+            .registration_scope(request.rp_id, billing_contract, fixed_now)
+            .await?;
+        let account_inclusion_proof = self
+            .fetch_inclusion_proof_with_cache(resolve_now(fixed_now)?)
+            .await?;
+        // The inclusion proof can arrive across a rollover. The billing query is still unused.
+        if !period.contains(resolve_now(fixed_now)?) {
+            (scope, period) = self
+                .registration_scope(request.rp_id, billing_contract, fixed_now)
+                .await?;
+        }
 
         // Box::pin keeps this future below clippy::large_futures, as in generate_proof.
         let billing_query = Box::pin(self.inner.generate_billing_nullifier(
             request,
             &scope,
-            now,
+            period,
+            resolve_now(fixed_now)?,
             Some(account_inclusion_proof),
         ))
         .await?;
@@ -112,6 +120,7 @@ impl Authenticator {
             &credential,
         )?;
 
+        check_queried_period(period, resolve_now(fixed_now)?)?;
         let outcome = match self.inner.submit_billing_registration(&registration).await
         {
             Ok(request_id) => self.await_finalization(&request_id).await?,
@@ -119,13 +128,19 @@ impl Authenticator {
         };
         match outcome {
             Outcome::Registered => {
+                let now = resolve_now(fixed_now)?;
+                check_queried_period(period, now)?;
                 self.store.store_billing_witness(
+                    self.inner.leaf_index(),
                     &scope,
                     request.oprf_key_id,
                     &witness,
+                    period,
                     now,
                 )?;
                 Ok(BillingRegistration {
+                    scope,
+                    period,
                     witness,
                     spent_request: true,
                 })
@@ -134,63 +149,40 @@ impl Authenticator {
         }
     }
 
-    /// Drops the billing witnesses cached for the RP of `proof_request` in both active periods,
-    /// so the next [`Self::ensure_billing_registration`] registers again (WIP-107 §4.6).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn forget_billing_registration(
-        &self,
-        proof_request: &ProofRequest,
-        billing_contract: Address,
-        now: u64,
-    ) -> Result<(), WalletKitError> {
-        let scopes = self.billing_scopes(proof_request, billing_contract, now)?;
-        for scope in scopes.iter() {
-            self.store
-                .remove_billing_witness(scope, proof_request.0.oprf_key_id)?;
-        }
-        Ok(())
-    }
-
-    /// The billing contexts of the RP of `proof_request` in the active periods.
-    fn billing_scopes(
-        &self,
-        proof_request: &ProofRequest,
-        billing_contract: Address,
-        now: u64,
-    ) -> Result<BillingScopes, WalletKitError> {
-        let scope = |period_start| BillingContext {
-            chain_id: U256::from(self.inner.config.chain_id()),
-            billing_contract,
-            rp_id: proof_request.0.rp_id,
-            period_start,
-        };
-        let active = active_periods(now)?;
-        Ok(BillingScopes {
-            current: scope(active.current),
-            next: active.next.map(scope),
-        })
-    }
-
-    /// The period to register in: the next one while it is active and the indexer reports
-    /// capacity left in it, otherwise the current one (WIP-107 §4.6).
     async fn registration_scope(
         &self,
-        scopes: BillingScopes,
-    ) -> Result<BillingContext, WalletKitError> {
-        let Some(next) = scopes.next else {
-            return Ok(scopes.current);
-        };
-        let capacity = self.inner.fetch_billing_capacity(&next).await?;
-        if capacity.has_capacity_left() {
-            return Ok(next);
+        rp_id: world_id_core::primitives::rp::RpId,
+        billing_contract: Address,
+        fixed_now: Option<u64>,
+    ) -> Result<(BillingContext, BillingPeriod), WalletKitError> {
+        let response = self
+            .inner
+            .fetch_billing_periods(billing_contract, rp_id)
+            .await
+            .map_err(|error| match error {
+                AuthenticatorError::InvalidServiceResponse(reason) => {
+                    WalletKitError::ResponseValidation(reason)
+                }
+                other => other.into(),
+            })?;
+        let schedule =
+            response
+                .schedule
+                .ok_or_else(|| WalletKitError::AuthenticatorError {
+                    error: "the billed RP has no anniversary".into(),
+                })?;
+        if !schedule.current.contains(resolve_now(fixed_now)?) {
+            return Err(WalletKitError::ResponseValidation(
+                "the billing schedule is stale or the device clock is incorrect".into(),
+            ));
         }
-        tracing::debug!(
-            rp_id = %next.rp_id,
-            period_start = next.period_start,
-            capacity = capacity.capacity,
-            "the next billing period has no capacity left; registering for the current one"
-        );
-        Ok(scopes.current)
+        let scope = BillingContext {
+            chain_id: U256::from(response.chain_id),
+            billing_contract,
+            rp_id,
+            period_start: schedule.current.start,
+        };
+        Ok((scope, schedule.current))
     }
 
     /// Polls the gateway until it finalizes `request_id`, or reports why it did not, within
@@ -221,16 +213,40 @@ impl Authenticator {
     }
 }
 
+fn check_queried_period(period: BillingPeriod, now: u64) -> Result<(), WalletKitError> {
+    if !period.contains(now) {
+        return Err(WalletKitError::AuthenticatorError {
+            error: "the billing period changed after registration began. A fresh signed request is required".into(),
+        });
+    }
+    Ok(())
+}
+
 /// A billing witness and how it was obtained.
 pub(super) struct BillingRegistration {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) scope: BillingContext,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) period: BillingPeriod,
     pub(super) witness: BillingWitness,
     /// Whether the request's single billing query (WIP-107 §4.6) registered the World ID, so the
     /// request cannot register it again.
     #[cfg_attr(
-        target_arch = "wasm32",
+        all(not(test), target_arch = "wasm32"),
         expect(dead_code, reason = "only the Proof of Embedding Similarity reads it")
     )]
     pub(super) spent_request: bool,
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+impl BillingRegistration {
+    /// A cache hit leaves the billing query available for the new interval.
+    pub(super) fn needs_refresh(&self, now: u64) -> Result<bool, WalletKitError> {
+        if self.spent_request {
+            check_queried_period(self.period, now)?;
+        }
+        Ok(!self.period.contains(now))
+    }
 }
 
 /// How a registration attempt for one period ended.
@@ -240,19 +256,6 @@ enum Outcome {
     Registered,
     /// The period has no capacity left.
     CapacityExhausted,
-}
-
-/// The billing contexts of an RP in the active periods.
-struct BillingScopes {
-    current: BillingContext,
-    /// The next period's, during the overlap at the end of the current one.
-    next: Option<BillingContext>,
-}
-
-impl BillingScopes {
-    fn iter(&self) -> impl Iterator<Item = &BillingContext> {
-        self.next.iter().chain([&self.current])
-    }
 }
 
 /// What a request asks of one Credential: its schema and the bounds on its dates.
@@ -276,7 +279,7 @@ impl Requested {
     /// `check_credentials_against_proof_request` applies: a Credential must outlive the request's
     /// creation unless the item sets another `expires_at_min`.
     #[cfg_attr(
-        target_arch = "wasm32",
+        all(not(test), target_arch = "wasm32"),
         expect(dead_code, reason = "only the Proof of Embedding Similarity reads it")
     )]
     pub(super) fn items(request: &ProofRequest) -> impl Iterator<Item = Self> + '_ {
@@ -361,18 +364,17 @@ fn status_outcome(
 
 #[cfg(test)]
 mod tests {
-    use alloy_core::primitives::{address, U256};
+    use alloy_core::primitives::Address;
     use reqwest::StatusCode;
     use world_id_core::{
         api_types::{GatewayErrorCode, GatewayRequestState},
-        primitives::{billing::BillingContext, rp::RpId},
+        primitives::rp::RpId,
         AuthenticatorError, Credential as CoreCredential, CredentialInput,
         FieldElement,
     };
 
     use super::{
-        requested_credential, status_outcome, submission_outcome, BillingScopes,
-        Outcome, Requested,
+        requested_credential, status_outcome, submission_outcome, Outcome, Requested,
     };
     use crate::authenticator::tests::test_authenticator;
     use crate::error::WalletKitError;
@@ -385,131 +387,194 @@ mod tests {
         }
     }
 
-    const CURRENT_PERIOD: u64 = 1_796_126_400;
-    const NEXT_PERIOD: u64 = 1_798_804_800;
-
-    fn scopes(next: bool) -> BillingScopes {
-        let scope = |period_start| BillingContext {
+    #[tokio::test]
+    async fn cache_hits_and_missing_credentials_skip_the_periods_request() {
+        use super::{BillingContext, BillingPeriod, BillingWitness, U256};
+        let mut server = mockito::Server::new_async().await;
+        let (auth, root) = test_authenticator(&mut server).await;
+        let contract = Address::repeat_byte(0x42);
+        let request =
+            crate::requests::tests::embedding_similarity_request(b"test", None);
+        let scope = BillingContext {
             chain_id: U256::from(480),
-            billing_contract: address!("0x7e275a4d03bc482258e552f2a0af47ce06ed6de6"),
-            rp_id: RpId::new(0x2a),
-            period_start,
+            billing_contract: contract,
+            rp_id: request.0.rp_id,
+            period_start: 100,
         };
-        BillingScopes {
-            current: scope(CURRENT_PERIOD),
-            next: next.then(|| scope(NEXT_PERIOD)),
-        }
-    }
-
-    async fn mock_next_period_capacity(
-        server: &mut mockito::Server,
-        capacity: u64,
-        registered_count: u64,
-    ) -> mockito::Mock {
-        server
-            .mock("GET", "/billing/capacity")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded(
-                    "rp_id".into(),
-                    "rp_000000000000002a".into(),
-                ),
-                mockito::Matcher::UrlEncoded(
-                    "period_start".into(),
-                    NEXT_PERIOD.to_string(),
-                ),
-            ]))
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(
-                serde_json::json!({
-                    "chain_id": 480,
-                    "billing_contract": "0x7e275a4d03bc482258e552f2a0af47ce06ed6de6",
-                    "block_number": 1,
-                    "rp_id": "rp_000000000000002a",
-                    "period_start": NEXT_PERIOD,
-                    "capacity": capacity,
-                    "registered_count": registered_count,
-                })
-                .to_string(),
+        let witness = BillingWitness {
+            billing_action: scope.billing_action(),
+            billing_nullifier: FieldElement::from(7u64),
+            billing_oprf_output: [FieldElement::ZERO; 2],
+        };
+        let key = request.0.oprf_key_id;
+        let leaf = auth.inner.leaf_index();
+        auth.store.init(leaf, 100).unwrap();
+        auth.store
+            .store_billing_witness(
+                leaf,
+                &scope,
+                key,
+                &witness,
+                BillingPeriod {
+                    start: 100,
+                    end: 121,
+                },
+                100,
             )
-            .expect(1)
-            .create_async()
-            .await
-    }
-
-    #[tokio::test]
-    async fn registers_for_the_next_period_while_it_has_capacity_left() {
-        let mut server = mockito::Server::new_async().await;
-        let (authenticator, root) = test_authenticator(&mut server).await;
-        let capacity = mock_next_period_capacity(&mut server, 3, 2).await;
-
-        let scope = authenticator
-            .registration_scope(scopes(true))
-            .await
             .unwrap();
-
-        assert_eq!(scope.period_start, NEXT_PERIOD);
-        capacity.assert_async().await;
-        drop(server);
-        cleanup_test_storage(&root);
-    }
-
-    #[tokio::test]
-    async fn registers_for_the_current_period_once_the_next_is_full() {
-        let mut server = mockito::Server::new_async().await;
-        let (authenticator, root) = test_authenticator(&mut server).await;
-        let capacity = mock_next_period_capacity(&mut server, 1, 1).await;
-
-        let scope = authenticator
-            .registration_scope(scopes(true))
-            .await
-            .unwrap();
-
-        assert_eq!(scope.period_start, CURRENT_PERIOD);
-        capacity.assert_async().await;
-        drop(server);
-        cleanup_test_storage(&root);
-    }
-
-    #[tokio::test]
-    async fn registers_for_the_current_period_outside_the_overlap() {
-        let mut server = mockito::Server::new_async().await;
-        let (authenticator, root) = test_authenticator(&mut server).await;
-        let capacity = server
-            .mock("GET", "/billing/capacity")
+        let periods = server
+            .mock("GET", "/billing/periods")
             .match_query(mockito::Matcher::Any)
+            .with_status(503)
             .expect(0)
             .create_async()
             .await;
-
-        let scope = authenticator
-            .registration_scope(scopes(false))
+        assert!(auth
+            .store
+            .current_billing_witness(leaf + 1, 480, contract, scope.rp_id, key, 120)
+            .is_err());
+        let mut hit = auth
+            .billing_registration(&request, contract, Some(120))
             .await
             .unwrap();
-
-        assert_eq!(scope.period_start, CURRENT_PERIOD);
-        capacity.assert_async().await;
+        assert_eq!(hit.scope, scope);
+        assert_eq!(hit.witness, witness);
+        assert!(!hit.spent_request);
+        assert!(!hit.needs_refresh(120).unwrap());
+        assert!(hit.needs_refresh(121).unwrap());
+        hit.spent_request = true;
+        assert!(!hit.needs_refresh(120).unwrap());
+        assert!(matches!(
+            hit.needs_refresh(121),
+            Err(WalletKitError::AuthenticatorError { .. })
+        ));
+        assert!(matches!(
+            auth.billing_registration(&request, contract, Some(121))
+                .await,
+            Err(WalletKitError::UnfulfillableRequest)
+        ));
+        auth.store.remove_billing_witness(&scope, key).unwrap();
+        assert!(matches!(
+            auth.billing_registration(&request, contract, Some(120))
+                .await,
+            Err(WalletKitError::UnfulfillableRequest)
+        ));
+        periods.assert_async().await;
         drop(server);
+        drop(auth);
         cleanup_test_storage(&root);
     }
 
     #[tokio::test]
-    async fn fails_when_the_indexer_cannot_read_the_next_period() {
+    async fn a_cache_miss_needs_the_rp_schedule_before_registration() {
         let mut server = mockito::Server::new_async().await;
-        let (authenticator, root) = test_authenticator(&mut server).await;
-        let capacity = server
-            .mock("GET", "/billing/capacity")
-            .match_query(mockito::Matcher::Any)
-            .with_status(500)
-            .with_body(r#"{"code":"internal_server_error","message":"msg"}"#)
+        let (auth, root) = test_authenticator(&mut server).await;
+        let request =
+            crate::requests::tests::embedding_similarity_request(b"test", None);
+        let contract = Address::repeat_byte(0x42);
+        let input = credential(super::POH_ISSUER_SCHEMA_ID);
+        auth.store.init(auth.inner.leaf_index(), 60).unwrap();
+        auth.store
+            .store_credential(
+                &input.credential.into(),
+                &input.blinding_factor.into(),
+                100,
+                None,
+                60,
+            )
+            .unwrap();
+        let periods = server
+            .mock("GET", "/billing/periods")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "rp_id".into(),
+                request.0.rp_id.to_string(),
+            ))
+            .with_status(503)
+            .expect(1)
             .create_async()
             .await;
+        assert!(matches!(
+            auth.billing_registration(&request, contract, Some(60))
+                .await,
+            Err(WalletKitError::NetworkError {
+                status: Some(503),
+                ..
+            })
+        ));
+        periods.assert_async().await;
+        drop(server);
+        drop(auth);
+        cleanup_test_storage(&root);
+    }
 
+    #[tokio::test]
+    async fn only_the_current_period_can_be_selected() {
+        let mut server = mockito::Server::new_async().await;
+        let (authenticator, root) = test_authenticator(&mut server).await;
+        let contract = Address::repeat_byte(0x42);
+        let rp = RpId::new(42);
+        let mut response = serde_json::json!({
+            "chain_id": 480,
+            "billing_contract": contract,
+            "block_number": 7,
+            "block_timestamp": 1_896_962_401,
+            "rp_id": rp,
+            "schedule": {
+                "active": {"day": 20, "seconds_utc": 3600},
+                "pending": null,
+                "current": {"start": 1_896_962_400, "end": 1_897_779_600},
+                "next": {"start": 1_897_779_600, "end": 1_900_198_800}
+            }
+        });
+        let periods = server
+            .mock("GET", "/billing/periods")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(response.to_string())
+            .expect(5)
+            .create_async()
+            .await;
         assert!(authenticator
-            .registration_scope(scopes(true))
+            .registration_scope(rp, contract, Some(1_896_962_399))
             .await
             .is_err());
-        capacity.assert_async().await;
+        let (scope, period) = authenticator
+            .registration_scope(rp, contract, Some(1_896_962_400))
+            .await
+            .unwrap();
+        assert_eq!(scope.period_start, 1_896_962_400);
+        assert_eq!(period.end, 1_897_779_600);
+        for (requested_rp, proxy, now) in [
+            (rp, contract, 1_897_779_600),
+            (RpId::new(43), contract, 1_896_962_401),
+            (rp, Address::ZERO, 1_896_962_401),
+        ] {
+            assert!(matches!(
+                authenticator
+                    .registration_scope(requested_rp, proxy, Some(now))
+                    .await,
+                Err(WalletKitError::ResponseValidation(_))
+            ));
+        }
+        periods.assert_async().await;
+        periods.remove_async().await;
+
+        response["schedule"] = serde_json::Value::Null;
+        let unset = server
+            .mock("GET", "/billing/periods")
+            .match_query(mockito::Matcher::Any)
+            .with_header("content-type", "application/json")
+            .with_body(response.to_string())
+            .create_async()
+            .await;
+        assert!(matches!(
+            authenticator
+                .registration_scope(rp, contract, Some(1_896_962_401))
+                .await,
+            Err(WalletKitError::AuthenticatorError { .. })
+        ));
+        unset.assert_async().await;
         drop(server);
         cleanup_test_storage(&root);
     }
