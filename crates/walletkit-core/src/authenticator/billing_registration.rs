@@ -93,8 +93,9 @@ impl Authenticator {
             [Requested::schema(POH_ISSUER_SCHEMA_ID)],
         )?;
         let scope = self.registration_scope(scopes).await?;
-        let account_inclusion_proof =
-            self.fetch_inclusion_proof_with_cache(now).await?;
+        let account_inclusion_proof = self
+            .fetch_inclusion_proof_with_cache(request.rp_id.into_inner(), now)
+            .await?;
 
         // Box::pin keeps this future below clippy::large_futures, as in generate_proof.
         let billing_query = Box::pin(self.inner.generate_billing_nullifier(

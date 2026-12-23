@@ -329,8 +329,9 @@ impl Authenticator {
             None => None,
         };
 
-        let account_inclusion_proof =
-            self.fetch_inclusion_proof_with_cache(now).await?;
+        let account_inclusion_proof = self
+            .fetch_inclusion_proof_with_cache(request.rp_id.into_inner(), now)
+            .await?;
         let images = EmbeddingSimilarityImages {
             credential_image: inputs.credential_image,
             live_capture: inputs.live_capture.into(),

@@ -754,31 +754,37 @@ impl CredentialStore {
             .transpose()
     }
 
-    /// Fetches a cached Merkle proof if it remains valid beyond `valid_before`.
+    /// Fetches the Merkle proof cached for `rp_id` if it remains valid beyond `valid_until`.
     ///
     /// # Errors
     ///
     /// Returns an error if the cache lookup fails.
     pub fn merkle_cache_get(
         &self,
+        rp_id: u64,
         valid_until: u64,
     ) -> StorageResult<Option<AccountInclusionProof<TREE_DEPTH>>> {
-        self.lock_inner()?.merkle_cache_get(valid_until)
+        self.lock_inner()?.merkle_cache_get(rp_id, valid_until)
     }
 
-    /// Inserts a cached Merkle proof with a TTL.
+    /// Caches a Merkle proof for `rp_id` with a TTL.
     ///
     /// # Errors
     ///
     /// Returns an error if the cache insert fails.
     pub fn merkle_cache_put(
         &self,
+        rp_id: u64,
         account_inclusion_proof: &AccountInclusionProof<TREE_DEPTH>,
         now: u64,
         ttl_seconds: u64,
     ) -> StorageResult<()> {
-        self.lock_inner()?
-            .merkle_cache_put(account_inclusion_proof, now, ttl_seconds)
+        self.lock_inner()?.merkle_cache_put(
+            rp_id,
+            account_inclusion_proof,
+            now,
+            ttl_seconds,
+        )
     }
 
     /// Best-effort notification to the registered vault-changed listener.
@@ -1118,10 +1124,11 @@ impl CredentialStoreInner {
 
     fn merkle_cache_get(
         &self,
+        rp_id: u64,
         valid_until: u64,
     ) -> StorageResult<Option<AccountInclusionProof<TREE_DEPTH>>> {
         let state = self.state()?;
-        let bytes = state.cache.merkle_cache_get(valid_until)?;
+        let bytes = state.cache.merkle_cache_get(rp_id, valid_until)?;
 
         if let Some(bytes) = bytes {
             let result =
@@ -1134,6 +1141,7 @@ impl CredentialStoreInner {
 
     fn merkle_cache_put(
         &mut self,
+        rp_id: u64,
         account_inclusion_proof: &AccountInclusionProof<TREE_DEPTH>,
         now: u64,
         ttl_seconds: u64,
@@ -1147,7 +1155,9 @@ impl CredentialStoreInner {
             )
         })?;
 
-        state.cache.merkle_cache_put(&bytes, now, ttl_seconds)
+        state
+            .cache
+            .merkle_cache_put(rp_id, &bytes, now, ttl_seconds)
     }
 
     /// Checks whether a replay guard entry exists for the given nullifier.

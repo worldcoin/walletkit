@@ -4,7 +4,8 @@ use crate::storage::{
     cache::billing::BillingWitnessKey,
     cache::schema::{
         CACHE_KEY_PREFIX_BILLED_RPS, CACHE_KEY_PREFIX_BILLING_WITNESS,
-        CACHE_KEY_PREFIX_REPLAY_NULLIFIER, CACHE_KEY_PREFIX_SESSION,
+        CACHE_KEY_PREFIX_MERKLE, CACHE_KEY_PREFIX_REPLAY_NULLIFIER,
+        CACHE_KEY_PREFIX_SESSION,
     },
     error::{StorageError, StorageResult},
 };
@@ -210,6 +211,11 @@ fn cache_key_with_prefix(prefix: u8, payload: &[u8]) -> Vec<u8> {
     key
 }
 
+/// Builds the cache key for the Merkle inclusion proof used with one RP.
+pub(super) fn merkle_cache_key(rp_id: u64) -> Vec<u8> {
+    cache_key_with_prefix(CACHE_KEY_PREFIX_MERKLE, &rp_id.to_be_bytes())
+}
+
 /// Builds the cache key for a session key entry.
 pub(super) fn session_cache_key(rp_id: u64, oprf_seed: [u8; 32]) -> Vec<u8> {
     let mut key = cache_key_with_prefix(CACHE_KEY_PREFIX_SESSION, &rp_id.to_be_bytes());
@@ -290,7 +296,15 @@ pub(super) fn to_u64(value: i64, label: &str) -> StorageResult<u64> {
 
 #[cfg(test)]
 mod tests {
-    use crate::storage::cache::util::session_cache_key;
+    use crate::storage::cache::util::{merkle_cache_key, session_cache_key};
+
+    #[test]
+    fn merkle_cache_key_bytes() {
+        assert_eq!(
+            hex::encode(merkle_cache_key(0x0102_0304_0506_0708)),
+            "010102030405060708"
+        );
+    }
 
     #[test]
     fn session_cache_key_bytes() {
