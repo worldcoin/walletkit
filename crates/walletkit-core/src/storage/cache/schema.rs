@@ -10,8 +10,9 @@
 //!
 //! The keys adhere to the following schema:
 //!
-//! - Merkle Inclusion Proofs: `0x01 || rp_id (8-byte big-endian)`, or `0x01` alone for proofs with
-//!   no RP; value is the proof bytes. Keying by RP keeps two RPs from seeing the same cached root.
+//! - Merkle Inclusion Proofs: `0x01 || rp_id (8-byte big-endian)`; value is the proof bytes. Keying
+//!   by RP keeps two RPs from seeing the same cached root. The bare `0x01` key held one entry shared
+//!   by all RPs and must not be read again.
 //! - Session Seeds: `0x02 || rp_id (8-byte big-endian) || oprf_seed`; value is the `session_id_r_seed`.
 //! - Nullifier Replay Guards: `0x03 || nullifier`; value is a presence marker.
 //! - Billing Witnesses: `0x04 || chain_id (32 bytes) || billing_contract (20 bytes) || rp_id
@@ -19,12 +20,15 @@
 //!   `billing_action || billing_nullifier || R.x || R.y`, each 32 bytes big-endian.
 //! - Billed RP Snapshots: `0x05 || chain_id (32 bytes) || billing_contract (20 bytes)`; value is
 //!   `block_number || synced_at || rp_id*`, each 8 bytes big-endian, with the RP ids ascending.
+//! - Merkle Inclusion Proof for proofs with no RP: `0x06`; at most one entry; value is the proof
+//!   bytes.
 
 pub(super) const CACHE_KEY_PREFIX_MERKLE: u8 = 0x01;
 pub(super) const CACHE_KEY_PREFIX_SESSION: u8 = 0x02;
 pub(super) const CACHE_KEY_PREFIX_REPLAY_NULLIFIER: u8 = 0x03;
 pub(super) const CACHE_KEY_PREFIX_BILLING_WITNESS: u8 = 0x04;
 pub(super) const CACHE_KEY_PREFIX_BILLED_RPS: u8 = 0x05;
+pub(super) const CACHE_KEY_PREFIX_MERKLE_NO_RP: u8 = 0x06;
 
 use walletkit_sqlite::{
     error::{Error, ErrorCode},
