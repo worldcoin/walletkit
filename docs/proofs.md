@@ -57,6 +57,17 @@ the keys are compressed, so that WalletKit decompresses them only once.
 
 ## Proof of Embedding Similarity requests
 
+WalletKit checks whether the RP is billed separately. For a billed RP, it can
+reuse a witness from the same account, chain, proxy, RP and OPRF key while the
+device clock is inside the registered UTC interval. Its start and exclusive end
+are fixed, even during a short transition. Cache hits skip `/billing/periods`.
+On a miss, WalletKit fetches and validates the current interval. It never uses a
+prepaid next period to register early. Before each verifier attempt, WalletKit
+checks the interval again. If it ended, WalletKit can register for the new
+period only if the request still has its billing query. Otherwise the RP must
+sign a fresh request. Persistent rejection evicts only the rejected witness.
+A late registration or rejection cannot change another account’s cache.
+
 `generate_proof` doesn't answer a Proof of Embedding Similarity request
 ([WIP-202](https://github.com/worldcoin/world-id-protocol/blob/main/docs/WIPs/wip-202.md)):
 it returns an `InvalidInput` error for `proof_type`. Check `proof_type()` before

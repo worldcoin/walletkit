@@ -6,6 +6,7 @@ use crate::storage::error::StorageResult;
 use crate::storage::types::{ActivityEntry, ActivityMetadata, ActivityQuery};
 use secrecy::SecretBox;
 use walletkit_db::Vault;
+use world_id_core::primitives::billing::BillingPeriod;
 
 mod activity;
 mod billed_rps;
@@ -142,6 +143,14 @@ impl CacheDb {
     /// Returns an error if the query to the cache unexpectedly fails.
     pub fn replay_guard_set(&self, nullifier: [u8; 32], now: u64) -> StorageResult<()> {
         nullifiers::replay_guard_set(self.vault.connection(), nullifier, now)
+    }
+
+    pub(super) fn current_billing_witness(
+        &self,
+        key: &BillingWitnessKey,
+        now: u64,
+    ) -> StorageResult<Option<(BillingPeriod, [u8; BILLING_WITNESS_LEN])>> {
+        billing::current(self.vault.connection(), key, now)
     }
 
     /// Fetches the billing witness cached under `key`.

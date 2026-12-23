@@ -23,7 +23,7 @@ use super::{StorageLock, StorageLockGuard};
 use crate::{Credential, FieldElement};
 use alloy_core::primitives::{Address, U256};
 use world_id_core::primitives::billing::{
-    billing_period, BillingContext, BillingWitness,
+    BillingContext, BillingPeriod, BillingWitness,
 };
 use world_id_core::primitives::merkle::AccountInclusionProof;
 use world_id_core::primitives::OprfKeyId;
@@ -656,25 +656,59 @@ impl CredentialStore {
     }
 
     /// Caches the billing witness of `context` under the RP's OPRF key until the end of the
-    /// context's billing period (WIP-107 §4.6). Nothing is stored once the period has ended.
+    /// current billing period (WIP-107 §4.6).
     ///
     /// # Errors
     ///
-    /// Returns an error if the store is not initialized, `context`'s `period_start` is not the
-    /// start of a billing period, or the insert fails.
+    /// Returns an error if the store is uninitialized or belongs to another account, the
+    /// period or witness does not match the context, the period does not cover `now`, or
+    /// the insert fails.
     pub fn store_billing_witness(
         &self,
+        leaf_index: u64,
         context: &BillingContext,
         oprf_key_id: OprfKeyId,
         witness: &BillingWitness,
+        period: BillingPeriod,
         now: u64,
     ) -> StorageResult<()> {
-        self.lock_inner()?
-            .store_billing_witness(context, oprf_key_id, witness, now)
+        self.lock_billing_account(leaf_index)?
+            .store_billing_witness(context, oprf_key_id, witness, period, now)
     }
 
-    /// Retrieves the billing witness cached for `context` under the RP's OPRF key, if its
-    /// billing period has not ended.
+    /// Reuse only a witness for this account and an interval covering the device clock.
+    pub(crate) fn current_billing_witness(
+        &self,
+        leaf_index: u64,
+        chain_id: u64,
+        billing_contract: Address,
+        rp_id: world_id_core::primitives::rp::RpId,
+        oprf_key_id: OprfKeyId,
+        now: u64,
+    ) -> StorageResult<Option<(BillingContext, BillingPeriod, BillingWitness)>> {
+        let mut context = BillingContext {
+            chain_id: U256::from(chain_id),
+            billing_contract,
+            rp_id,
+            period_start: 0,
+        };
+        let key = BillingWitnessKey::new(&context, oprf_key_id);
+        let cached = self
+            .lock_billing_account(leaf_index)?
+            .state()?
+            .cache
+            .current_billing_witness(&key, now)?;
+        let Some((period, bytes)) = cached else {
+            return Ok(None);
+        };
+        context.period_start = period.start;
+        let witness = decode_billing_witness(&bytes)?;
+        Ok((witness.billing_action == context.billing_action())
+            .then_some((context, period, witness)))
+    }
+
+    /// Retrieves the billing witness cached for `context` under the RP's OPRF key, while
+    /// its billing period covers `now`.
     ///
     /// # Errors
     ///
@@ -703,6 +737,32 @@ impl CredentialStore {
     ) -> StorageResult<()> {
         self.lock_inner()?
             .remove_billing_witness(context, oprf_key_id)
+    }
+
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn remove_billing_witness_for_account(
+        &self,
+        leaf_index: u64,
+        context: &BillingContext,
+        oprf_key_id: OprfKeyId,
+    ) -> StorageResult<()> {
+        self.lock_billing_account(leaf_index)?
+            .remove_billing_witness(context, oprf_key_id)
+    }
+
+    // The store can be reopened for another account during a network wait.
+    // Keep this guard until the cache operation completes.
+    fn lock_billing_account(
+        &self,
+        leaf_index: u64,
+    ) -> StorageResult<std::sync::MutexGuard<'_, CredentialStoreInner>> {
+        let inner = self.lock_inner()?;
+        if inner.state()?.leaf_index != leaf_index {
+            return Err(StorageError::InvalidInput(
+                "billing account mismatch".into(),
+            ));
+        }
+        Ok(inner)
     }
 
     /// Caches `snapshot`, the billed RPs of the Billing Contract `billing_contract` on chain
@@ -1075,21 +1135,24 @@ impl CredentialStoreInner {
         context: &BillingContext,
         oprf_key_id: OprfKeyId,
         witness: &BillingWitness,
+        period: BillingPeriod,
         now: u64,
     ) -> StorageResult<()> {
-        if !context.is_canonical() {
-            return Err(StorageError::InvalidInput(format!(
-                "billing period start {} is not the start of a billing period",
-                context.period_start
-            )));
+        if context.period_start != period.start || !period.contains(now) {
+            return Err(StorageError::InvalidInput(
+                "billing context outside the current period".into(),
+            ));
         }
-        let (_, period_end) = billing_period(context.period_start)
-            .map_err(|e| StorageError::InvalidInput(e.to_string()))?;
+        if witness.billing_action != context.billing_action() {
+            return Err(StorageError::InvalidInput(
+                "billing witness does not match its context".into(),
+            ));
+        }
         self.state_mut()?.cache.billing_witness_put(
             &BillingWitnessKey::new(context, oprf_key_id),
             &encode_billing_witness(witness),
             now,
-            period_end,
+            period.end,
         )
     }
 
@@ -1099,11 +1162,16 @@ impl CredentialStoreInner {
         oprf_key_id: OprfKeyId,
         now: u64,
     ) -> StorageResult<Option<BillingWitness>> {
-        self.state()?
+        let state = self.state()?;
+        if now < context.period_start {
+            return Ok(None);
+        }
+        let cached = state
             .cache
             .billing_witness_get(&BillingWitnessKey::new(context, oprf_key_id), now)?
             .map(|bytes| decode_billing_witness(&bytes))
-            .transpose()
+            .transpose()?;
+        Ok(cached.filter(|witness| witness.billing_action == context.billing_action()))
     }
 
     fn remove_billing_witness(
@@ -1653,6 +1721,55 @@ mod tests {
     }
 
     #[test]
+    fn late_billing_results_cannot_change_the_new_account_cache() {
+        use alloy_core::primitives::U160;
+
+        let root = temp_root_path();
+        let provider = InMemoryStorageProvider::new(&root);
+        let store = CredentialStore::from_provider(&provider).unwrap();
+        let context = billing_context(100);
+        let period = BillingPeriod {
+            start: 100,
+            end: 200,
+        };
+        let key = OprfKeyId::new(U160::from(7));
+        let old = BillingWitness {
+            billing_action: context.billing_action(),
+            ..billing_witness()
+        };
+        let new = BillingWitness {
+            billing_nullifier: CoreFieldElement::from(5u64),
+            ..old
+        };
+
+        store.init(42, 100).unwrap();
+        store.destroy_storage().unwrap();
+        store.init(43, 101).unwrap();
+        assert!(store
+            .store_billing_witness(43, &context, key, &billing_witness(), period, 101)
+            .is_err());
+        store
+            .store_billing_witness(43, &context, key, &new, period, 101)
+            .unwrap();
+        assert!(store
+            .store_billing_witness(42, &context, key, &old, period, 100)
+            .is_err());
+        assert!(store
+            .remove_billing_witness_for_account(42, &context, key)
+            .is_err());
+        assert_eq!(
+            store.get_billing_witness(&context, key, 102).unwrap(),
+            Some(new)
+        );
+        store
+            .remove_billing_witness_for_account(43, &context, key)
+            .unwrap();
+        assert_eq!(store.get_billing_witness(&context, key, 102).unwrap(), None);
+        drop(store);
+        cleanup_test_storage(&root);
+    }
+
+    #[test]
     fn billing_witnesses_last_until_the_period_ends() {
         use alloy_core::primitives::U160;
 
@@ -1666,19 +1783,38 @@ mod tests {
         .expect("create inner");
         let now = 1_783_446_000;
         inner.init(42, now).expect("init storage");
-        let (period_start, period_end) = billing_period(now).expect("billing period");
+        let (period_start, period_end) = (now - 17, now + 3);
         let context = billing_context(period_start);
+        let witness = BillingWitness {
+            billing_action: context.billing_action(),
+            ..billing_witness()
+        };
         let oprf_key_id = OprfKeyId::new(U160::from(7));
 
         inner
-            .store_billing_witness(&context, oprf_key_id, &billing_witness(), now)
+            .store_billing_witness(
+                &context,
+                oprf_key_id,
+                &witness,
+                BillingPeriod {
+                    start: period_start,
+                    end: period_end,
+                },
+                now,
+            )
             .expect("store");
 
         assert_eq!(
             inner
+                .get_billing_witness(&context, oprf_key_id, period_start - 1)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            inner
                 .get_billing_witness(&context, oprf_key_id, period_end - 1)
                 .expect("get"),
-            Some(billing_witness())
+            Some(witness)
         );
         assert_eq!(
             inner
@@ -1707,7 +1843,7 @@ mod tests {
     }
 
     #[test]
-    fn billing_witnesses_need_a_canonical_period_start() {
+    fn billing_witnesses_need_the_current_period_start() {
         use alloy_core::primitives::U160;
 
         let root = temp_root_path();
@@ -1720,7 +1856,7 @@ mod tests {
         .expect("create inner");
         let now = 1_783_446_000;
         inner.init(42, now).expect("init storage");
-        let (period_start, _) = billing_period(now).expect("billing period");
+        let period_start = now - 17;
         let oprf_key_id = OprfKeyId::new(U160::from(7));
 
         for period_start in [period_start + 1, 0] {
@@ -1728,7 +1864,14 @@ mod tests {
                 inner.store_billing_witness(
                     &billing_context(period_start),
                     oprf_key_id,
-                    &billing_witness(),
+                    &BillingWitness {
+                        billing_action: billing_context(period_start).billing_action(),
+                        ..billing_witness()
+                    },
+                    BillingPeriod {
+                        start: now - 17,
+                        end: now + 3
+                    },
                     now,
                 ),
                 Err(StorageError::InvalidInput(_))
